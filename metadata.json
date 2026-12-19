@@ -1,0 +1,6 @@
+{
+  "name": "AI Shield",
+  "description": "Hub de clones de redes sociais em tela cheia com bloqueio de conteúdo gerado por IA em tempo real e atalhos na tela inicial.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
