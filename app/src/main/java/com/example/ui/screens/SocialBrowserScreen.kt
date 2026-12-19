@@ -5,6 +5,9 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -133,6 +136,7 @@ private class EscudoJsBridge(
     private val onCheckImageDataRequested: (postId: String, dataUrl: String) -> Unit,
     private val onUserMarkFeedback: (isAi: Boolean, author: String?, imageUrl: String?, dataUrl: String?) -> Unit,
     private val onUserDislikeTopic: (topics: List<String>, author: String?) -> Unit,
+    private val onAutoSkipShort: () -> Unit,
     private val onUserMarkModeChanged: (active: Boolean) -> Unit,
     private val onUserMarkNotFound: () -> Unit,
     private val onScanStatus: (scanned: Int, blocked: Int) -> Unit,
@@ -196,6 +200,12 @@ private class EscudoJsBridge(
                     }
                 }
 
+                "AUTO_SKIP_SHORT" -> {
+                    mainHandler.post {
+                        onAutoSkipShort()
+                    }
+                }
+
                 "USER_MARK_MODE" -> {
                     val active = json.optBoolean("active", false)
                     mainHandler.post {
@@ -241,6 +251,100 @@ private class EscudoJsBridge(
     }
 }
 
+private class ShortSwipeCoordinator(
+    private val networkUrl: String,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastSwipeAtMs = 0L
+    private var lastRecoveryRefreshAtMs = 0L
+
+    fun swipeNext(webView: WebView?) {
+        val target = webView ?: return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSwipeAtMs < 1500L) return
+        lastSwipeAtMs = now
+
+        mainHandler.post {
+            if (!target.isAttachedToWindow) return@post
+            val w = target.width.toFloat()
+            val h = target.height.toFloat()
+            if (w < 100f || h < 200f) return@post
+
+            val x = w * 0.45f
+            val startY = h * 0.72f
+            val endY = h * 0.24f
+            val downTime = SystemClock.uptimeMillis()
+            val steps = 10
+            val stepDelayMs = 18L
+
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, startY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            target.dispatchTouchEvent(down)
+            down.recycle()
+
+            for (step in 1..steps) {
+                val t = step.toFloat() / steps
+                val curY = startY + (endY - startY) * t
+                mainHandler.postDelayed({
+                    if (!target.isAttachedToWindow) return@postDelayed
+                    val evTime = SystemClock.uptimeMillis()
+                    val move = MotionEvent.obtain(downTime, evTime, MotionEvent.ACTION_MOVE, x, curY, 0).apply {
+                        source = InputDevice.SOURCE_TOUCHSCREEN
+                    }
+                    target.dispatchTouchEvent(move)
+                    move.recycle()
+                }, step * stepDelayMs)
+            }
+
+            val upDelay = (steps + 1) * stepDelayMs
+            mainHandler.postDelayed({
+                if (!target.isAttachedToWindow) return@postDelayed
+                val evTime = SystemClock.uptimeMillis()
+                val up = MotionEvent.obtain(downTime, evTime, MotionEvent.ACTION_UP, x, endY, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                target.dispatchTouchEvent(up)
+                up.recycle()
+            }, upDelay)
+
+            mainHandler.postDelayed({
+                if (!target.isAttachedToWindow) return@postDelayed
+                target.evaluateJavascript(
+                    "try{window.__ESCUDO_ANTI_IA__&&window.__ESCUDO_ANTI_IA__.resumeActiveVideoIfNeeded();}catch(e){}",
+                    null,
+                )
+            }, upDelay + 340L)
+
+            mainHandler.postDelayed({
+                if (!target.isAttachedToWindow) return@postDelayed
+                target.evaluateJavascript(
+                    "(function(){try{return window.__ESCUDO_ANTI_IA__&&window.__ESCUDO_ANTI_IA__.recoverStuckShort?window.__ESCUDO_ANTI_IA__.recoverStuckShort():'OK';}catch(e){return 'OK';}})();",
+                ) { result ->
+                    if (result != null && result.contains("NEEDS_REFRESH")) {
+                        val currNow = SystemClock.uptimeMillis()
+                        if (currNow - lastRecoveryRefreshAtMs >= 4500L) {
+                            lastRecoveryRefreshAtMs = currNow
+                            val curUrl = target.url.orEmpty()
+                            if (curUrl.contains("youtube.com/shorts", ignoreCase = true)) {
+                                target.loadUrl("https://m.youtube.com/shorts")
+                            } else if (curUrl.contains("instagram.com/reel", ignoreCase = true)) {
+                                target.loadUrl("https://www.instagram.com/reels/")
+                            } else if (networkUrl.startsWith("http")) {
+                                target.reload()
+                            }
+                        }
+                    }
+                }
+            }, upDelay + 820L)
+        }
+    }
+
+    fun dispose() {
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -281,6 +385,7 @@ fun SocialBrowserScreen(
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val swipeCoordinator = remember(network) { ShortSwipeCoordinator(network.url) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -392,6 +497,11 @@ fun SocialBrowserScreen(
                     onUserDislikeTopic = { topics, author ->
                         latestOnDislikeTopic(topics, author)
                     },
+                    onAutoSkipShort = {
+                        if (latestSettings.isShieldActive) {
+                            swipeCoordinator.swipeNext(webViewRef)
+                        }
+                    },
                     onUserMarkModeChanged = { active ->
                         isMarkModeActive = active
                     },
@@ -498,6 +608,7 @@ fun SocialBrowserScreen(
     DisposableEffect(webView) {
         webViewRef = webView
         onDispose {
+            swipeCoordinator.dispose()
             CookieManager.getInstance().flush()
             webView.stopLoading()
             webView.removeJavascriptInterface(AntiAiEngine.BRIDGE_NAME)
@@ -519,11 +630,12 @@ fun SocialBrowserScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(animatedStatusBarBg),
     ) {
+        val bottomOverlayPadding = (maxHeight * 0.40f).coerceIn(120.dp, 360.dp)
         // Full-screen WebView sem barra de URL ou cabeçalho fixo
         Column(
             modifier = Modifier
@@ -559,15 +671,14 @@ fun SocialBrowserScreen(
             )
         }
 
-        // Controles fixos no topo para não atrapalhar legendas e botões de Reels/Shorts/TikTok
-        Row(
+        // Controles fixos no canto inferior esquerdo (~40% acima da base, acima do nome do autor/legenda)
+        Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 10.dp, bottom = bottomOverlayPadding),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DraggableShieldBubble(
                 isActive = settings.isShieldActive,
@@ -575,93 +686,92 @@ fun SocialBrowserScreen(
                 onClick = { showQuickMenu = true },
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                modifier = Modifier
+                    .height(48.dp)
+                    .semantics {
+                        contentDescription = "Não quero mais ver esse tipo de vídeo"
+                    }
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
+                            if (result != null && result.contains("SWIPE_NEXT")) {
+                                swipeCoordinator.swipeNext(webViewRef)
+                            } else if (result == "false" || result == "null" || result == null) {
+                                localToastMessage = "Nenhum vídeo visível para pular."
+                            }
+                        }
+                    }
+                    .testTag("dislike_video_button"),
+                shape = CircleShape,
+                color = Color(0xE8241117),
+                border = BorderStroke(1.25.dp, Color(0xFFFB7185).copy(alpha = 0.78f)),
+                shadowElevation = 8.dp,
             ) {
-                Surface(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .semantics {
-                            contentDescription = "Não quero mais ver esse tipo de vídeo"
-                        }
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
-                                if (result == "false" || result == "null" || result == null) {
-                                    localToastMessage = "Nenhum vídeo visível para pular."
-                                }
-                            }
-                        }
-                        .testTag("dislike_video_button"),
-                    shape = CircleShape,
-                    color = Color(0xE8241117),
-                    border = BorderStroke(1.25.dp, Color(0xFFFB7185).copy(alpha = 0.78f)),
-                    shadowElevation = 8.dp,
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ThumbDown,
-                            contentDescription = null,
-                            tint = Color(0xFFFDA4AF),
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Não quero",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFFFE4E6),
-                            maxLines = 1,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ThumbDown,
+                        contentDescription = null,
+                        tint = Color(0xFFFDA4AF),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Não quero",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFFFFE4E6),
+                        maxLines = 1,
+                    )
                 }
+            }
 
-                Surface(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .semantics {
-                            contentDescription = "Bloquear agora e ensinar como IA (1 clique)"
-                        }
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
-                                if (result == "false" || result == "null" || result == null) {
-                                    localToastMessage = "Nenhum vídeo ou post visível para marcar."
-                                }
+            Surface(
+                modifier = Modifier
+                    .height(48.dp)
+                    .semantics {
+                        contentDescription = "Bloquear agora e ensinar como IA (1 clique)"
+                    }
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
+                            if (result != null && result.contains("SWIPE_NEXT")) {
+                                swipeCoordinator.swipeNext(webViewRef)
+                            } else if (result == "false" || result == "null" || result == null) {
+                                localToastMessage = "Nenhum vídeo ou post visível para marcar."
                             }
                         }
-                        .testTag("mark_ai_button"),
-                    shape = CircleShape,
-                    color = Color(0xE8241A08),
-                    border = BorderStroke(1.25.dp, Color(0xFFF59E0B).copy(alpha = 0.85f)),
-                    shadowElevation = 8.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Flag,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24),
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Marcar IA",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFFDE68A),
-                            maxLines = 1,
-                        )
                     }
+                    .testTag("mark_ai_button"),
+                shape = CircleShape,
+                color = Color(0xE8241A08),
+                border = BorderStroke(1.25.dp, Color(0xFFF59E0B).copy(alpha = 0.85f)),
+                shadowElevation = 8.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Flag,
+                        contentDescription = null,
+                        tint = Color(0xFFFBBF24),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Marcar IA",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFFFDE68A),
+                        maxLines = 1,
+                    )
                 }
             }
         }
 
-        // Banner superior quando o modo "Marcar IA" estiver ativo (abaixo dos botões do topo)
+        // Banner superior quando o modo "Marcar IA" estiver ativo
         AnimatedVisibility(
             visible = isMarkModeActive,
             enter = fadeIn(tween(150)),
@@ -669,7 +779,7 @@ fun SocialBrowserScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = 12.dp, end = 12.dp, top = 64.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -711,7 +821,7 @@ fun SocialBrowserScreen(
             }
         }
 
-        // Feedback rápido abaixo dos botões do topo
+        // Feedback rápido no topo
         val activeToast = localToastMessage ?: learningFeedback
         AnimatedVisibility(
             visible = !activeToast.isNullOrBlank() && !isMarkModeActive,
@@ -720,7 +830,7 @@ fun SocialBrowserScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = 14.dp, end = 14.dp, top = 64.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -771,7 +881,9 @@ fun SocialBrowserScreen(
                 onMarkCurrentVideoAsAi = {
                     showQuickMenu = false
                     webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
-                        if (result == "false" || result == "null" || result == null) {
+                        if (result != null && result.contains("SWIPE_NEXT")) {
+                            swipeCoordinator.swipeNext(webViewRef)
+                        } else if (result == "false" || result == "null" || result == null) {
                             webViewRef?.evaluateJavascript(AntiAiEngine.buildEnterMarkModeScript(), null)
                         }
                     }
@@ -779,7 +891,9 @@ fun SocialBrowserScreen(
                 onDislikeCurrentVideo = {
                     showQuickMenu = false
                     webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
-                        if (result == "false" || result == "null" || result == null) {
+                        if (result != null && result.contains("SWIPE_NEXT")) {
+                            swipeCoordinator.swipeNext(webViewRef)
+                        } else if (result == "false" || result == "null" || result == null) {
                             localToastMessage = "Nenhum vídeo visível para pular."
                         }
                     }
