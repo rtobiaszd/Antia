@@ -873,12 +873,22 @@ private fun SocialNetworksSection(
                         if (networks[i].isOfflineLab) {
                             onOpenNetwork(networks[i])
                         } else {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(networks[i].url)).apply {
+                            val uri = Uri.parse(networks[i].url)
+                            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                                 addCategory(Intent.CATEGORY_BROWSABLE)
+                                // Tenta forçar o navegador (Chrome) em vez do app nativo
+                                `package` = "com.android.chrome"
                             }
                             try {
                                 ctx.startActivity(intent)
-                            } catch (_: Exception) {}
+                            } catch (_: Exception) {
+                                try {
+                                    val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                                        addCategory(Intent.CATEGORY_BROWSABLE)
+                                    }
+                                    ctx.startActivity(fallback)
+                                } catch (_: Exception) {}
+                            }
                         }
                     },
                     onPinShortcut = { onPinShortcut(networks[i]) },
@@ -891,12 +901,21 @@ private fun SocialNetworksSection(
                             if (networks[i + 1].isOfflineLab) {
                                 onOpenNetwork(networks[i + 1])
                             } else {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(networks[i + 1].url)).apply {
+                                val uri = Uri.parse(networks[i + 1].url)
+                                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                                     addCategory(Intent.CATEGORY_BROWSABLE)
+                                    `package` = "com.android.chrome"
                                 }
                                 try {
                                     ctx.startActivity(intent)
-                                } catch (_: Exception) {}
+                                } catch (_: Exception) {
+                                    try {
+                                        val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                                            addCategory(Intent.CATEGORY_BROWSABLE)
+                                        }
+                                        ctx.startActivity(fallback)
+                                    } catch (_: Exception) {}
+                                }
                             }
                         },
                         onPinShortcut = { onPinShortcut(networks[i + 1]) },
