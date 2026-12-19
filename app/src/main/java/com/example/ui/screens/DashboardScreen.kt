@@ -846,6 +846,7 @@ private fun SocialNetworksSection(
     onOpenNetwork: (SocialNetwork) -> Unit,
     onPinShortcut: (SocialNetwork) -> Unit,
 ) {
+    val ctx = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column {
             Text(
@@ -854,7 +855,7 @@ private fun SocialNetworksSection(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Toque para abrir em tela cheia ou fixe atalho na tela inicial",
+                text = "Toque para abrir no navegador padrão ou fixe atalho na tela inicial",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -868,14 +869,36 @@ private fun SocialNetworksSection(
             ) {
                 SocialNetworkCard(
                     network = networks[i],
-                    onClick = { onOpenNetwork(networks[i]) },
+                    onClick = {
+                        if (networks[i].isOfflineLab) {
+                            onOpenNetwork(networks[i])
+                        } else {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(networks[i].url)).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
+                            try {
+                                ctx.startActivity(intent)
+                            } catch (_: Exception) {}
+                        }
+                    },
                     onPinShortcut = { onPinShortcut(networks[i]) },
                     modifier = Modifier.weight(1f),
                 )
                 if (i + 1 < networks.size) {
                     SocialNetworkCard(
                         network = networks[i + 1],
-                        onClick = { onOpenNetwork(networks[i + 1]) },
+                        onClick = {
+                            if (networks[i + 1].isOfflineLab) {
+                                onOpenNetwork(networks[i + 1])
+                            } else {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(networks[i + 1].url)).apply {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                }
+                                try {
+                                    ctx.startActivity(intent)
+                                } catch (_: Exception) {}
+                            }
+                        },
                         onPinShortcut = { onPinShortcut(networks[i + 1]) },
                         modifier = Modifier.weight(1f),
                     )
