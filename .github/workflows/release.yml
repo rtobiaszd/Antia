@@ -152,7 +152,7 @@ jobs:
           apk = os.environ["APK_PATH"]
           with zipfile.ZipFile(apk) as z:
               names = z.namelist()
-              model = "assets/models/ai_vs_real_quant.onnx"
+              model = "assets/models/ai_vs_real_fp32.onnx"
               if model not in names:
                   print(f"ERRO: {model} nao encontrado no APK!", file=sys.stderr)
                   sys.exit(1)
@@ -182,7 +182,7 @@ jobs:
           body: |
             ## AI Shield ${{ env.RELEASE_TAG }}
 
-            APK Android pronto para instalacao com o **modelo de IA local (ViT ONNX ~14,6 MB)** e o runtime ONNX embutidos — funciona offline sem download adicional.
+            APK Android pronto para instalacao com o **modelo de IA local (ViT ONNX FP32 ~55,7 MB)** e o runtime ONNX embutidos — funciona offline sem download adicional.
 
             ### Como instalar
             1. Baixe o arquivo `.apk` anexado abaixo.

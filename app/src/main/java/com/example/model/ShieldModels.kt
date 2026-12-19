@@ -185,7 +185,7 @@ const val OLD_DEAD_ONNX_MODEL_URL =
     "https://huggingface.co/onnx-community/ai-vs-real-mobilenet/resolve/main/model_quantized.onnx"
 
 const val DEFAULT_ONNX_MODEL_URL =
-    "https://huggingface.co/onnx-community/ai-image-detect-distilled-ONNX/resolve/main/onnx/model_int8.onnx"
+    "https://huggingface.co/onnx-community/ai-image-detect-distilled-ONNX/resolve/main/onnx/model.onnx"
 
 const val ALT_ONNX_MODEL_URL =
     "https://huggingface.co/onnx-community/ai-image-detection-ONNX/resolve/main/onnx/model_quantized.onnx"

@@ -59,6 +59,17 @@ class LocalAiDetector(context: Context) {
     private val hasEmbeddedAsset: Boolean = checkEmbeddedAssetExists()
     private val extractLock = Any()
 
+    init {
+        // Remove modelo INT8 antigo incompatível (ConvInteger) caso exista de versão anterior
+        try {
+            val legacy = File(modelsDir, LEGACY_BROKEN_MODEL_FILE_NAME)
+            if (legacy.exists()) legacy.delete()
+            val legacyPart = File(modelsDir, "$LEGACY_BROKEN_MODEL_FILE_NAME.part")
+            if (legacyPart.exists()) legacyPart.delete()
+        } catch (_: Exception) {
+        }
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
@@ -287,7 +298,7 @@ class LocalAiDetector(context: Context) {
             add(ALT_ONNX_MODEL_URL)
         } else if (primaryUrl.contains("/resolve/main/onnx/")) {
             val base = primaryUrl.substringBefore("/onnx/")
-            val alt = listOf("model_int8.onnx", "model_quantized.onnx", "model_fp16.onnx")
+            val alt = listOf("model.onnx", "model_fp16.onnx", "model_quantized.onnx")
             alt.forEach { file ->
                 val candidate = "$base/onnx/$file"
                 if (candidate != primaryUrl) add(candidate)
@@ -708,9 +719,10 @@ class LocalAiDetector(context: Context) {
     private fun sigmoid(x: Float): Float = (1.0 / (1.0 + exp(-x.toDouble()))).toFloat()
 
     companion object {
-        private const val MODEL_FILE_NAME = "ai_vs_real_quant.onnx"
-        private const val EMBEDDED_ASSET_PATH = "models/ai_vs_real_quant.onnx"
-        private const val EMBEDDED_MODEL_BYTES_HINT = 15_258_532L
+        private const val LEGACY_BROKEN_MODEL_FILE_NAME = "ai_vs_real_quant.onnx"
+        private const val MODEL_FILE_NAME = "ai_vs_real_fp32.onnx"
+        private const val EMBEDDED_ASSET_PATH = "models/ai_vs_real_fp32.onnx"
+        private const val EMBEDDED_MODEL_BYTES_HINT = 58_410_332L
         private const val META_FILE_NAME = "ai_vs_real_meta.json"
         private const val MIN_VALID_MODEL_BYTES = 200 * 1024L
         private const val MAX_IMAGE_BYTES = 6 * 1024 * 1024
