@@ -671,104 +671,18 @@ fun SocialBrowserScreen(
             )
         }
 
-        // Controles fixos no canto inferior esquerdo (~40% acima da base, acima do nome do autor/legenda)
-        Column(
+        // Botão flutuante do Escudo no canto inferior esquerdo (~40% acima da base, acima do nome do autor/legenda)
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 10.dp, bottom = bottomOverlayPadding),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 12.dp, bottom = bottomOverlayPadding),
         ) {
             DraggableShieldBubble(
                 isActive = settings.isShieldActive,
                 sessionBlockedCount = sessionBlockedCount,
                 onClick = { showQuickMenu = true },
             )
-
-            Surface(
-                modifier = Modifier
-                    .height(48.dp)
-                    .semantics {
-                        contentDescription = "Não quero mais ver esse tipo de vídeo"
-                    }
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
-                            if (result != null && result.contains("SWIPE_NEXT")) {
-                                swipeCoordinator.swipeNext(webViewRef)
-                            } else if (result == "false" || result == "null" || result == null) {
-                                localToastMessage = "Nenhum vídeo visível para pular."
-                            }
-                        }
-                    }
-                    .testTag("dislike_video_button"),
-                shape = CircleShape,
-                color = Color(0xE8241117),
-                border = BorderStroke(1.25.dp, Color(0xFFFB7185).copy(alpha = 0.78f)),
-                shadowElevation = 8.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ThumbDown,
-                        contentDescription = null,
-                        tint = Color(0xFFFDA4AF),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Não quero",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFFFE4E6),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            Surface(
-                modifier = Modifier
-                    .height(48.dp)
-                    .semantics {
-                        contentDescription = "Bloquear agora e ensinar como IA (1 clique)"
-                    }
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
-                            if (result != null && result.contains("SWIPE_NEXT")) {
-                                swipeCoordinator.swipeNext(webViewRef)
-                            } else if (result == "false" || result == "null" || result == null) {
-                                localToastMessage = "Nenhum vídeo ou post visível para marcar."
-                            }
-                        }
-                    }
-                    .testTag("mark_ai_button"),
-                shape = CircleShape,
-                color = Color(0xE8241A08),
-                border = BorderStroke(1.25.dp, Color(0xFFF59E0B).copy(alpha = 0.85f)),
-                shadowElevation = 8.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Flag,
-                        contentDescription = null,
-                        tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Marcar IA",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFFDE68A),
-                        maxLines = 1,
-                    )
-                }
-            }
         }
 
         // Banner superior quando o modo "Marcar IA" estiver ativo
