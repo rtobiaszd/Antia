@@ -13,7 +13,9 @@ import com.example.model.RemoteRules
 import com.example.model.ShieldSettings
 import com.example.model.ShieldStats
 import com.example.model.SocialNetwork
+import com.example.model.UpdateCheckState
 import com.example.services.AiClassificationResult
+import com.example.services.AppUpdateService
 import com.example.services.FeedbackStats
 import com.example.services.LocalAiDetector
 import com.example.services.RulesService
@@ -34,6 +36,7 @@ data class ShieldUiState(
     val modelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     val feedbackStats: FeedbackStats = FeedbackStats(),
     val learningFeedback: String? = null,
+    val updateState: UpdateCheckState = UpdateCheckState.Idle,
     val destination: AppDestination = AppDestination.Dashboard,
     val sessionBlockedCount: Int = 0,
     val recentEvents: List<BlockedEvent> = emptyList(),
@@ -44,6 +47,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = ShieldPreferencesRepository(application)
     private val rulesService = RulesService(application)
     private val localAiDetector = LocalAiDetector(application)
+    private val appUpdateService = AppUpdateService()
     private val eventIdCounter = AtomicLong(1L)
     private var downloadJob: Job? = null
 
@@ -59,6 +63,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<ShieldUiState> = _uiState.asStateFlow()
 
     init {
+        checkForUpdates(silent = true)
         if (_uiState.value.settings.remoteRulesUrl.isNotBlank()) {
             refreshRemoteRules(silent = true)
         }
@@ -361,6 +366,102 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         }
         repository.saveBlacklist(updated)
         _uiState.update { it.copy(settings = it.settings.copy(blacklistedProfiles = updated)) }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.updateState is UpdateCheckState.Checking) return
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(updateState = UpdateCheckState.Checking) }
+            }
+            val result = appUpdateService.checkLatestRelease()
+            _uiState.update { current ->
+                current.copy(
+                    updateState = when {
+                        silent && result is UpdateCheckState.Error -> current.updateState
+                        silent && result is UpdateCheckState.UpToDate -> UpdateCheckState.Idle
+                        else -> result
+                    },
+                )
+            }
+        }
+    }
+
+    fun dislikeVideoTopic(
+        topics: List<String>,
+        author: String?,
+        networkName: String,
+    ) {
+        val current = _uiState.value.settings.dislikedTopics.toMutableList()
+        val addedLabels = mutableListOf<String>()
+        for (raw in topics) {
+            val cleaned = sanitizeDislikedTopic(raw) ?: continue
+            if (current.none { it.equals(cleaned, ignoreCase = true) }) {
+                current.add(cleaned)
+                addedLabels.add(cleaned)
+            }
+        }
+        val sorted = current.sorted()
+        if (addedLabels.isNotEmpty()) {
+            repository.saveDislikedTopics(sorted)
+            _uiState.update { it.copy(settings = it.settings.copy(dislikedTopics = sorted)) }
+        }
+
+        val cleanAuthor = author?.let { sanitizeAuthorHandle(it) }
+        val addedAuthor = if (addedLabels.isEmpty() && cleanAuthor != null) {
+            if (addBlacklistProfile(cleanAuthor)) "@$cleanAuthor" else null
+        } else {
+            null
+        }
+
+        recordBlockedEvent(
+            count = 1,
+            ruleCode = BlockRuleType.DISLIKED_TOPIC.code,
+            reason = when {
+                addedLabels.isNotEmpty() -> addedLabels.take(2).joinToString(", ")
+                addedAuthor != null -> "Canal $addedAuthor ocultado"
+                else -> "Vídeo pulado (Não quero)"
+            },
+            networkName = networkName,
+        )
+
+        val message = when {
+            addedLabels.isNotEmpty() -> "Não mostraremos mais vídeos de: ${addedLabels.take(2).joinToString(", ")}"
+            addedAuthor != null -> "Não mostraremos mais vídeos de $addedAuthor"
+            else -> "Vídeo pulado • vamos evitar conteúdo parecido."
+        }
+        _uiState.update { it.copy(learningFeedback = message) }
+    }
+
+    fun addDislikedTopic(rawInput: String): Boolean {
+        val cleaned = sanitizeDislikedTopic(rawInput) ?: return false
+        val current = _uiState.value.settings.dislikedTopics
+        if (current.any { it.equals(cleaned, ignoreCase = true) }) return false
+        val updated = (current + cleaned).sorted()
+        repository.saveDislikedTopics(updated)
+        _uiState.update { it.copy(settings = it.settings.copy(dislikedTopics = updated)) }
+        return true
+    }
+
+    fun removeDislikedTopic(topic: String) {
+        val updated = _uiState.value.settings.dislikedTopics.filterNot {
+            it.equals(topic, ignoreCase = true)
+        }
+        repository.saveDislikedTopics(updated)
+        _uiState.update { it.copy(settings = it.settings.copy(dislikedTopics = updated)) }
+    }
+
+    fun clearDislikedTopics() {
+        repository.saveDislikedTopics(emptyList())
+        _uiState.update { it.copy(settings = it.settings.copy(dislikedTopics = emptyList())) }
+    }
+
+    private fun sanitizeDislikedTopic(raw: String): String? {
+        val trimmed = raw.trim().lowercase()
+            .replace(Regex("[^a-z0-9áàâãéêíóôõúç#_-]"), "")
+        val bare = trimmed.removePrefix("#")
+        if (bare.length < 3 || bare.length > 28) return null
+        return trimmed
     }
 
     fun resetBlacklistDefaults() {

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -60,23 +61,32 @@ import com.example.ui.theme.ShieldEmeraldBright
 @Composable
 fun BlacklistScreen(
     profiles: List<String>,
+    dislikedTopics: List<String>,
     onAddProfile: (String) -> Boolean,
     onRemoveProfile: (String) -> Unit,
+    onAddDislikedTopic: (String) -> Boolean,
+    onRemoveDislikedTopic: (String) -> Unit,
+    onClearDislikedTopics: () -> Unit,
     onResetDefaults: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
+    var selectedTab by remember { mutableStateOf(0) } // 0 = Perfis, 1 = Não quero
     var inputText by remember { mutableStateOf("") }
     var feedbackError by remember { mutableStateOf<String?>(null) }
 
-    fun submitProfile() {
-        val added = onAddProfile(inputText)
+    fun submitItem() {
+        val added = if (selectedTab == 0) onAddProfile(inputText) else onAddDislikedTopic(inputText)
         if (added) {
             inputText = ""
             feedbackError = null
         } else {
-            feedbackError = "Digite um @perfil válido que ainda não esteja na lista."
+            feedbackError = if (selectedTab == 0) {
+                "Digite um @perfil válido que ainda não esteja na lista."
+            } else {
+                "Digite uma palavra ou #hashtag válida (mín. 3 letras)."
+            }
         }
     }
 
@@ -115,7 +125,7 @@ fun BlacklistScreen(
                         )
                     }
                     TextButton(
-                        onClick = onResetDefaults,
+                        onClick = { if (selectedTab == 0) onResetDefaults() else onClearDislikedTopics() },
                         modifier = Modifier.testTag("blacklist_reset_button"),
                     ) {
                         Icon(
@@ -126,7 +136,7 @@ fun BlacklistScreen(
                         )
                         Spacer(modifier = Modifier.size(4.dp))
                         Text(
-                            text = "Padrões",
+                            text = if (selectedTab == 0) "Padrões" else "Limpar",
                             style = MaterialTheme.typography.labelMedium,
                             color = ShieldEmeraldBright,
                         )
@@ -142,7 +152,63 @@ fun BlacklistScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        selectedTab = 0
+                        feedbackError = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selectedTab == 0) ShieldEmerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectedTab == 0) ShieldEmerald else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("tab_profiles"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Perfis (${profiles.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selectedTab == 0) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        selectedTab = 1
+                        feedbackError = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selectedTab == 1) ShieldEmerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectedTab == 1) ShieldEmerald else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("tab_disliked_topics"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Não quero (${dislikedTopics.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selectedTab == 1) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -160,13 +226,21 @@ fun BlacklistScreen(
                         .testTag("blacklist_input"),
                     placeholder = {
                         Text(
-                            text = stringResource(R.string.blacklist_input_hint),
+                            text = if (selectedTab == 0) {
+                                stringResource(R.string.blacklist_input_hint)
+                            } else {
+                                "Ex: #futebol, fofoca, politica"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.AlternateEmail,
+                            imageVector = if (selectedTab == 0) {
+                                Icons.Rounded.AlternateEmail
+                            } else {
+                                Icons.Rounded.ThumbDown
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
@@ -184,11 +258,11 @@ fun BlacklistScreen(
                         cursorColor = ShieldEmeraldBright,
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitProfile() }),
+                    keyboardActions = KeyboardActions(onDone = { submitItem() }),
                 )
 
                 Button(
-                    onClick = ::submitProfile,
+                    onClick = ::submitItem,
                     shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ShieldEmerald,
@@ -209,14 +283,19 @@ fun BlacklistScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val activeItems = if (selectedTab == 0) profiles else dislikedTopics
             Text(
-                text = stringResource(R.string.blacklist_count_label, profiles.size),
+                text = if (selectedTab == 0) {
+                    stringResource(R.string.blacklist_count_label, profiles.size)
+                } else {
+                    "${dislikedTopics.size} tipos de vídeo ocultados"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
 
-            if (profiles.isEmpty()) {
+            if (activeItems.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -253,7 +332,7 @@ fun BlacklistScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(items = profiles, key = { it }) { profile ->
+                    items(items = activeItems, key = { "$selectedTab:$it" }) { entry ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
@@ -279,22 +358,24 @@ fun BlacklistScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Block,
+                                            imageVector = if (selectedTab == 0) Icons.Rounded.Block else Icons.Rounded.ThumbDown,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.tertiary,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
                                     Text(
-                                        text = "@$profile",
+                                        text = if (selectedTab == 0) "@$entry" else entry,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
 
                                 IconButton(
-                                    onClick = { onRemoveProfile(profile) },
-                                    modifier = Modifier.testTag("remove_blacklist_$profile"),
+                                    onClick = {
+                                        if (selectedTab == 0) onRemoveProfile(entry) else onRemoveDislikedTopic(entry)
+                                    },
+                                    modifier = Modifier.testTag("remove_blacklist_$entry"),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,

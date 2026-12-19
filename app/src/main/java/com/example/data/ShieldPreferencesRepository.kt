@@ -22,6 +22,8 @@ class ShieldPreferencesRepository(context: Context) {
     fun loadSettings(): ShieldSettings {
         val rawBlacklist = prefs.getStringSet(KEY_BLACKLIST, null)
         val sortedList = rawBlacklist?.toList()?.sorted() ?: DEFAULT_BLACKLIST
+        val rawDisliked = prefs.getStringSet(KEY_DISLIKED_TOPICS, null)
+        val sortedDisliked = rawDisliked?.toList()?.sorted().orEmpty()
 
         var storedModelUrl = prefs.getString(KEY_ONNX_MODEL_URL, DEFAULT_ONNX_MODEL_URL)
             ?.trim().orEmpty()
@@ -64,6 +66,7 @@ class ShieldPreferencesRepository(context: Context) {
             onnxModelUrl = storedModelUrl,
             remoteRulesUrl = storedRulesUrl,
             blacklistedProfiles = sortedList,
+            dislikedTopics = sortedDisliked,
         )
     }
 
@@ -121,6 +124,10 @@ class ShieldPreferencesRepository(context: Context) {
 
     fun saveBlacklist(profiles: List<String>) {
         prefs.edit().putStringSet(KEY_BLACKLIST, profiles.toSet()).apply()
+    }
+
+    fun saveDislikedTopics(topics: List<String>) {
+        prefs.edit().putStringSet(KEY_DISLIKED_TOPICS, topics.toSet()).apply()
     }
 
     fun recordBlocked(count: Int, rule: BlockRuleType): ShieldStats {
@@ -186,6 +193,7 @@ class ShieldPreferencesRepository(context: Context) {
         private const val KEY_ONNX_MODEL_URL = "onnx_model_url"
         private const val KEY_REMOTE_RULES_URL = "remote_rules_url"
         private const val KEY_BLACKLIST = "blacklisted_profiles"
+        private const val KEY_DISLIKED_TOPICS = "disliked_topics"
         private const val KEY_BLOCKED_TODAY = "blocked_today"
         private const val KEY_BLOCKED_TOTAL = "blocked_total"
         private const val KEY_BLOCKED_LABEL = "blocked_label"

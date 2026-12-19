@@ -35,6 +35,7 @@ object AntiAiEngine {
             .distinct()
 
         obj.put("blacklist", JSONArray(mergedBlacklist))
+        obj.put("dislikedTopics", JSONArray(settings.dislikedTopics.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()))
         obj.put("aiLabels", JSONArray(rules.aiLabels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }))
         obj.put("aiHashtags", JSONArray(rules.aiHashtags.map { it.trim().lowercase() }.filter { it.isNotEmpty() }))
 
@@ -114,6 +115,17 @@ object AntiAiEngine {
         })();
     """.trimIndent()
 
+    fun buildDislikeVisibleVideoScript(): String = """
+        (function() {
+          try {
+            if (window.__ESCUDO_ANTI_IA__ && typeof window.__ESCUDO_ANTI_IA__.dislikeVisibleVideo === 'function') {
+              return window.__ESCUDO_ANTI_IA__.dislikeVisibleVideo();
+            }
+          } catch (e) {}
+          return false;
+        })();
+    """.trimIndent()
+
     fun buildInjectionScript(settings: ShieldSettings, rules: RemoteRules): String {
         val initialConfigJson = buildConfigJson(settings, rules)
         return """
@@ -155,7 +167,11 @@ object AntiAiEngine {
                 inYouTubeAdBreak: false,
                 prevYouTubeMuted: false,
                 markModeActive: false,
-                markHoverEl: null
+                markHoverEl: null,
+                blockedShortKeys: {},
+                skipCooldownUntil: 0,
+                lastScrollY: 0,
+                scrollDir: 1
               };
 
               var SPAM_PHRASES = [
@@ -356,6 +372,8 @@ object AntiAiEngine {
                   '  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25) !important;',
                   '}',
                   '.escudo-hidden-node { display: none !important; }',
+                  '.escudo-short-skipped { opacity: 0.02 !important; pointer-events: none !important; }',
+                  '.escudo-short-skipped video, .escudo-short-skipped img, .escudo-short-skipped iframe { visibility: hidden !important; }',
                   'a[href*="intent://"], a[href*="itunes.apple.com"], a[href*="play.google.com/store/apps"],',
                   '[data-testid="bottomBar"] a[href*="apps.apple.com"],',
                   '[id*="smartbanner"], .smartbanner, #mobile-app-banner, [data-e2e="app-banner"],',
@@ -675,6 +693,16 @@ object AntiAiEngine {
                   return { rule: 'HEURISTIC', tag: 'Heurística', reason: 'Padrão de emojis de bot' };
                 }
 
+                // Camada 1D: Tópicos marcados como "Não quero mais ver"
+                if (Array.isArray(state.config.dislikedTopics) && state.config.dislikedTopics.length > 0) {
+                  for (var dt = 0; dt < state.config.dislikedTopics.length; dt++) {
+                    var topic = state.config.dislikedTopics[dt];
+                    if (topic && topic.length >= 3 && searchable.indexOf(topic) !== -1) {
+                      return { rule: 'DISLIKE', tag: 'Não Quero', title: 'Tipo de vídeo ocultado', reason: topic };
+                    }
+                  }
+                }
+
                 return null;
               }
 
@@ -784,42 +812,68 @@ object AntiAiEngine {
                 } catch (e) {}
               }
 
-              function restorePost(el) {
-                el.classList.remove('escudo-hidden-node');
-                if (el.dataset.escudoPrevDisplay !== undefined) {
-                  el.style.display = el.dataset.escudoPrevDisplay;
-                  delete el.dataset.escudoPrevDisplay;
-                }
-                el.style.removeProperty('visibility');
-                el.style.removeProperty('height');
-                el.style.removeProperty('min-height');
-                el.style.removeProperty('margin');
-                el.style.removeProperty('padding');
-                var prev = el.previousElementSibling;
-                if (prev && prev.classList.contains('escudo-placeholder')) prev.remove();
-                delete el.dataset.antiAiBlocked;
-                delete el.dataset.antiAiRevealed;
+              function getShortKey(el) {
+                if (!el) return '';
+                try {
+                  var v = el.querySelector && el.querySelector('video');
+                  if (v) {
+                    var src = v.currentSrc || v.getAttribute('src') || v.getAttribute('poster') || '';
+                    if (src && src.length > 10) return 'v:' + src.slice(0, 140);
+                  }
+                  var link = el.querySelector && el.querySelector('a[href*="/shorts/"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/video/"]');
+                  if (link) {
+                    var href = link.getAttribute('href') || '';
+                    if (href) return 'l:' + href.slice(0, 140);
+                  }
+                  var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (txt.length >= 12) return 't:' + txt.slice(0, 90).toLowerCase();
+                } catch (e) {}
+                return '';
               }
 
-              function restoreAllBlocked() {
-                var nodes = document.querySelectorAll('[data-anti-ai-text-sig], [data-anti-ai-checked="true"], [data-anti-ai-blocked="true"]');
-                for (var i = 0; i < nodes.length; i++) {
-                  restorePost(nodes[i]);
-                  nodes[i].removeAttribute('data-anti-ai-checked');
-                  nodes[i].removeAttribute('data-anti-ai-text-sig');
-                }
-                var orphans = document.querySelectorAll('.escudo-placeholder');
-                for (var k = 0; k < orphans.length; k++) orphans[k].remove();
-                state.checkedImageUrls = {};
-                state.checkedVideos = {};
+              function isShortSnapSlide(el) {
+                if (!el) return false;
+                try {
+                  var url = (window.location.href || '').toLowerCase();
+                  var isShortUrl = url.indexOf('/shorts') !== -1 ||
+                    url.indexOf('/reels') !== -1 ||
+                    url.indexOf('/reel/') !== -1 ||
+                    url.indexOf('tiktok.com') !== -1;
+
+                  var tag = (el.tagName || '').toUpperCase();
+                  if (tag === 'YTM-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER' ||
+                      tag === 'REEL-VIDEO-IN-SEQUENCE-RENDERER') {
+                    return true;
+                  }
+                  if (el.getAttribute && (
+                      el.getAttribute('data-e2e') === 'recommend-list-item-container' ||
+                      el.getAttribute('data-escudo-short-skipped') === '1'
+                  )) {
+                    return true;
+                  }
+                  var st = window.getComputedStyle(el);
+                  if (st && st.scrollSnapAlign && st.scrollSnapAlign !== 'none') {
+                    return true;
+                  }
+                  var p = el.parentElement;
+                  for (var d = 0; d < 4 && p && p !== document.documentElement; d++) {
+                    var pst = window.getComputedStyle(p);
+                    if (pst && pst.scrollSnapType && pst.scrollSnapType.indexOf('y') !== -1) {
+                      return true;
+                    }
+                    p = p.parentElement;
+                  }
+                  if (isShortUrl && el.querySelector && el.querySelector('video')) {
+                    var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    if (rect && rect.height >= (window.innerHeight || 700) * 0.62) {
+                      return true;
+                    }
+                  }
+                } catch (e) {}
+                return false;
               }
 
-              function applyBlock(el, verdict) {
-                if (!el || el.dataset.antiAiBlocked === 'true' || el.dataset.antiAiRevealed === 'true') return;
-                injectStylesOnce();
-                el.dataset.antiAiBlocked = 'true';
-
-                // Pausa e silencia qualquer mídia dentro do bloco ocultado
+              function pauseElementMedia(el) {
                 try {
                   var tag = (el.tagName || '').toUpperCase();
                   if (tag === 'VIDEO' || tag === 'AUDIO') {
@@ -832,8 +886,60 @@ object AntiAiEngine {
                     mediaNodes[m].muted = true;
                   }
                 } catch (e) {}
+              }
 
-                if (state.config.hideCompletely || verdict.forceHide) {
+              function restorePost(el) {
+                el.classList.remove('escudo-hidden-node');
+                el.classList.remove('escudo-short-skipped');
+                el.removeAttribute('data-escudo-short-skipped');
+                if (el.dataset.escudoPrevDisplay !== undefined) {
+                  el.style.display = el.dataset.escudoPrevDisplay;
+                  delete el.dataset.escudoPrevDisplay;
+                }
+                el.style.removeProperty('visibility');
+                el.style.removeProperty('opacity');
+                el.style.removeProperty('pointer-events');
+                el.style.removeProperty('height');
+                el.style.removeProperty('min-height');
+                el.style.removeProperty('margin');
+                el.style.removeProperty('padding');
+                var prev = el.previousElementSibling;
+                if (prev && prev.classList.contains('escudo-placeholder')) prev.remove();
+                delete el.dataset.antiAiBlocked;
+                delete el.dataset.antiAiRevealed;
+              }
+
+              function restoreAllBlocked() {
+                var nodes = document.querySelectorAll('[data-anti-ai-text-sig], [data-anti-ai-checked="true"], [data-anti-ai-blocked="true"], [data-escudo-short-skipped="1"]');
+                for (var i = 0; i < nodes.length; i++) {
+                  restorePost(nodes[i]);
+                  nodes[i].removeAttribute('data-anti-ai-checked');
+                  nodes[i].removeAttribute('data-anti-ai-text-sig');
+                }
+                var orphans = document.querySelectorAll('.escudo-placeholder');
+                for (var k = 0; k < orphans.length; k++) orphans[k].remove();
+                state.checkedImageUrls = {};
+                state.checkedVideos = {};
+                state.blockedShortKeys = {};
+              }
+
+              function applyBlock(el, verdict) {
+                if (!el || el.dataset.antiAiBlocked === 'true' || el.dataset.antiAiRevealed === 'true') return;
+                injectStylesOnce();
+                el.dataset.antiAiBlocked = 'true';
+                pauseElementMedia(el);
+
+                var isShort = isShortSnapSlide(el);
+                if (isShort) {
+                  // NÃO colapsa altura de slides scroll-snap (Shorts/Reels/TikTok), senão o feed buga e repete vídeo!
+                  var sk = getShortKey(el);
+                  if (sk) state.blockedShortKeys[sk] = true;
+                  el.setAttribute('data-escudo-short-skipped', '1');
+                  el.classList.add('escudo-short-skipped');
+                  el.style.setProperty('opacity', '0.02', 'important');
+                  el.style.setProperty('pointer-events', 'none', 'important');
+                  registerForVisualCheck(el);
+                } else if (state.config.hideCompletely || verdict.forceHide) {
                   el.dataset.escudoPrevDisplay = el.style.display || '';
                   el.style.setProperty('display', 'none', 'important');
                   el.style.setProperty('visibility', 'hidden', 'important');
@@ -1057,7 +1163,100 @@ object AntiAiEngine {
                 return null;
               }
 
+              function extractVideoTopics(el) {
+                var stopWords = {
+                  'para': 1, 'como': 1, 'mais': 1, 'esse': 1, 'essa': 1, 'isso': 1, 'aqui': 1, 'muito': 1,
+                  'você': 1, 'voce': 1, 'tudo': 1, 'sobre': 1, 'quando': 1, 'depois': 1, 'antes': 1,
+                  'video': 1, 'vídeo': 1, 'shorts': 1, 'short': 1, 'reels': 1, 'reel': 1, 'tiktok': 1,
+                  'viral': 1, 'foryou': 1, 'paravoce': 1, 'explore': 1, 'trending': 1, 'parte': 1,
+                  'follow': 1, 'curtir': 1, 'seguir': 1, 'with': 1, 'from': 1, 'that': 1, 'this': 1,
+                  'have': 1, 'your': 1, 'what': 1, 'just': 1, 'like': 1, 'more': 1, 'when': 1, 'will': 1
+                };
+                var topics = [];
+                var seen = {};
+                function pushTopic(t) {
+                  if (!t) return;
+                  var c = t.toLowerCase().replace(/[^a-z0-9áàâãéêíóôõúç#_-]/gi, '').trim();
+                  var bare = c.replace(/^#/, '');
+                  if (bare.length < 4 || bare.length > 26 || stopWords[bare] || /^\d+$/.test(bare)) return;
+                  if (seen[c]) return;
+                  seen[c] = 1;
+                  topics.push(c);
+                }
+                try {
+                  var raw = (el.innerText || el.textContent || '');
+                  var hashMatches = raw.match(/#[a-zA-Z0-9áàâãéêíóôõúç_]{3,24}/g) || [];
+                  for (var h = 0; h < hashMatches.length && topics.length < 4; h++) {
+                    pushTopic(hashMatches[h]);
+                  }
+                  if (topics.length < 2) {
+                    var headingNodes = el.querySelectorAll('h1, h2, h3, [data-e2e="browse-video-desc"], yt-formatted-string, .title, p');
+                    var hText = '';
+                    for (var n = 0; n < Math.min(headingNodes.length, 6); n++) {
+                      var part = (headingNodes[n].innerText || headingNodes[n].textContent || '').trim();
+                      if (part.length >= 6 && part.length <= 140) {
+                        hText += ' ' + part;
+                      }
+                    }
+                    var words = (hText || raw.slice(0, 160)).split(/\s+/);
+                    for (var w = 0; w < words.length && topics.length < 3; w++) {
+                      var clean = words[w].replace(/[^a-zA-Z0-9áàâãéêíóôõúç]/g, '');
+                      if (clean.length >= 5) pushTopic(clean);
+                    }
+                  }
+                } catch (e) {}
+                return topics;
+              }
+
+              function advanceShortSlide(fromEl, scrollContainer, direction) {
+                var dir = direction < 0 ? -1 : 1;
+                var now = Date.now();
+                if (now < state.skipCooldownUntil) return;
+                state.skipCooldownUntil = now + 850;
+
+                // 1. YouTube Shorts: usa o botão nativo Próximo/Anterior (zero bug de scroll-snap!)
+                var host = (window.location.hostname || '').toLowerCase();
+                if (host.indexOf('youtube.com') !== -1) {
+                  var btnSelectors = dir > 0
+                    ? '#navigation-button-down button, button[aria-label*="Next video" i], button[aria-label*="Próximo vídeo" i], button[aria-label*="Proximo video" i]'
+                    : '#navigation-button-up button, button[aria-label*="Previous video" i], button[aria-label*="Vídeo anterior" i], button[aria-label*="Video anterior" i]';
+                  var btn = document.querySelector(btnSelectors);
+                  if (btn && !btn.disabled && typeof btn.click === 'function') {
+                    try { btn.click(); return; } catch (e) {}
+                  }
+                }
+
+                // 2. Scroll único e exato pela altura real do slide no container (nunca mistura scrollIntoView + scrollBy)
+                var slideH = (fromEl && fromEl.getBoundingClientRect ? fromEl.getBoundingClientRect().height : 0) ||
+                  (scrollContainer ? scrollContainer.clientHeight : 0) ||
+                  (window.innerHeight || 800);
+                var step = Math.round(slideH) * dir;
+                try {
+                  if (scrollContainer && typeof scrollContainer.scrollTo === 'function') {
+                    scrollContainer.scrollTo({
+                      top: Math.max(0, scrollContainer.scrollTop + step),
+                      behavior: 'smooth'
+                    });
+                    return;
+                  }
+                } catch (e) {}
+
+                // 3. Fallback: um único evento de teclado (funciona bem em TikTok/Reels web)
+                try {
+                  var key = dir > 0 ? 'ArrowDown' : 'ArrowUp';
+                  var kc = dir > 0 ? 40 : 38;
+                  document.dispatchEvent(new KeyboardEvent('keydown', { key: key, code: key, keyCode: kc, which: kc, bubbles: true }));
+                } catch (e) {}
+                try {
+                  window.scrollBy({ top: step, behavior: 'smooth' });
+                } catch (e2) {}
+              }
+
               function scrollToNextUnblocked(fromEl, scrollContainer) {
+                if (isShortSnapSlide(fromEl)) {
+                  advanceShortSlide(fromEl, scrollContainer, 1);
+                  return;
+                }
                 var nextCard = findNextUnblockedCard(fromEl);
                 if (nextCard && typeof nextCard.scrollIntoView === 'function') {
                   try {
@@ -1067,7 +1266,6 @@ object AntiAiEngine {
                     try { nextCard.scrollIntoView(true); return; } catch (e2) {}
                   }
                 }
-                // Fallback para feeds infinitos/virtualizados: rola container ou janela para carregar o próximo item real
                 var step = Math.round((window.innerHeight || 800) * 0.85);
                 try {
                   if (scrollContainer && typeof scrollContainer.scrollBy === 'function') {
@@ -1084,6 +1282,7 @@ object AntiAiEngine {
                 if (!el) return false;
                 var meta = extractCardMetadata(el);
                 var scrollContainer = findScrollableAncestor(el);
+                var isShort = isShortSnapSlide(el);
 
                 el.dataset.antiAiRevealed = '';
                 delete el.dataset.antiAiRevealed;
@@ -1092,7 +1291,7 @@ object AntiAiEngine {
                   tag: 'Ensinado IA',
                   title: 'Marcado como IA — removido',
                   reason: meta.author ? '@' + meta.author : 'Aprendizado local',
-                  forceHide: true,
+                  forceHide: !isShort,
                   skipCountPost: true
                 });
                 postToApp({
@@ -1102,10 +1301,38 @@ object AntiAiEngine {
                   dataUrl: meta.dataUrl || ''
                 });
 
-                // Aguarda um frame para o DOM colapsar e rola direto ao próximo conteúdo real não bloqueado
                 setTimeout(function() {
                   scrollToNextUnblocked(el, scrollContainer);
-                }, 90);
+                }, isShort ? 40 : 90);
+                return true;
+              }
+
+              function dislikeAndSkipElement(el) {
+                if (!el) return false;
+                var meta = extractCardMetadata(el);
+                var topics = extractVideoTopics(el);
+                var scrollContainer = findScrollableAncestor(el);
+                var isShort = isShortSnapSlide(el);
+
+                el.dataset.antiAiRevealed = '';
+                delete el.dataset.antiAiRevealed;
+                applyBlock(el, {
+                  rule: 'DISLIKE',
+                  tag: 'Não Quero',
+                  title: 'Tipo de vídeo ocultado',
+                  reason: topics.length > 0 ? topics[0] : (meta.author ? '@' + meta.author : 'Preferência'),
+                  forceHide: !isShort,
+                  skipCountPost: true
+                });
+                postToApp({
+                  type: 'USER_DISLIKE_TOPIC',
+                  author: meta.author || '',
+                  topics: topics
+                });
+
+                setTimeout(function() {
+                  scrollToNextUnblocked(el, scrollContainer);
+                }, isShort ? 40 : 90);
                 return true;
               }
 
@@ -1143,17 +1370,18 @@ object AntiAiEngine {
               function isBlockedOrInvalidCard(el) {
                 if (!el || el === document.body || el === document.documentElement) return true;
                 if (el.dataset && el.dataset.antiAiBlocked === 'true') return true;
+                if (el.getAttribute && el.getAttribute('data-escudo-short-skipped') === '1') return true;
                 if (el.classList && el.classList.contains('escudo-placeholder')) return true;
                 if (el.closest && el.closest('[data-anti-ai-blocked="true"]')) return true;
                 return false;
               }
 
-              function markVisibleVideoAsAi() {
+              function findActiveVisibleCard() {
                 var vh = window.innerHeight || 800;
                 var vw = window.innerWidth || 400;
                 var focusY = vh * 0.45;
 
-                // 1. Prioriza vídeo visível no viewport (Reels, Shorts, TikTok, vídeos de feed)
+                // 1. Prioriza vídeo ativo e mais centralizado no viewport (Reels, Shorts, TikTok)
                 var bestCard = null;
                 var bestScore = 0;
                 var videos = document.querySelectorAll('video');
@@ -1165,9 +1393,11 @@ object AntiAiEngine {
                   var visibleBottom = Math.min(vh, rect.bottom);
                   var visibleH = Math.max(0, visibleBottom - visibleTop);
                   if (visibleH < 60) continue;
+                  var centerY = rect.top + rect.height * 0.5;
+                  var distPenalty = Math.max(0.25, 1.0 - Math.abs(centerY - focusY) / vh);
                   var area = visibleH * Math.max(0, rect.width);
-                  var playingBonus = (!v.paused && !v.ended) ? 1.6 : 1.0;
-                  var score = area * playingBonus;
+                  var playingBonus = (!v.paused && !v.ended) ? 1.8 : 1.0;
+                  var score = area * playingBonus * distPenalty;
                   if (score > bestScore) {
                     var candidate = findClosestPostCard(v) || v.parentElement || v;
                     if (!isBlockedOrInvalidCard(candidate)) {
@@ -1176,20 +1406,18 @@ object AntiAiEngine {
                     }
                   }
                 }
-                if (bestCard) {
-                  return teachAndBlockElement(bestCard);
-                }
+                if (bestCard) return bestCard;
 
-                // 2. Fallback: elemento no centro da tela (posts de imagem/texto)
+                // 2. Fallback: elemento no centro da tela
                 try {
                   var centerEl = document.elementFromPoint(vw * 0.5, focusY);
                   var centerCard = findClosestPostCard(centerEl);
                   if (centerCard && !isBlockedOrInvalidCard(centerCard)) {
-                    return teachAndBlockElement(centerCard);
+                    return centerCard;
                   }
                 } catch (e) {}
 
-                // 3. Fallback: card visível cujo centro está mais próximo do foco da tela
+                // 3. Fallback: card visível mais próximo do centro
                 var selectors = getSelectorsForHost();
                 var cards = [];
                 try {
@@ -1202,17 +1430,24 @@ object AntiAiEngine {
                   if (isBlockedOrInvalidCard(card)) continue;
                   var cr = card.getBoundingClientRect();
                   if (cr.height < 60 || cr.bottom < 0 || cr.top > vh) continue;
-                  var centerY = cr.top + cr.height * 0.5;
-                  var dist = Math.abs(centerY - focusY);
+                  var cCenterY = cr.top + cr.height * 0.5;
+                  var dist = Math.abs(cCenterY - focusY);
                   if (dist < bestDist) {
                     bestDist = dist;
                     closestCard = card;
                   }
                 }
-                if (closestCard) {
-                  return teachAndBlockElement(closestCard);
-                }
-                return false;
+                return closestCard;
+              }
+
+              function markVisibleVideoAsAi() {
+                var target = findActiveVisibleCard();
+                return target ? teachAndBlockElement(target) : false;
+              }
+
+              function dislikeVisibleVideo() {
+                var target = findActiveVisibleCard();
+                return target ? dislikeAndSkipElement(target) : false;
               }
 
               // Função global chamada pelo Kotlin quando o modelo ONNX detecta imagem de IA
@@ -1236,6 +1471,16 @@ object AntiAiEngine {
                     var el = entry.target;
                     var postId = el.getAttribute('data-ai-shield-id');
                     if (!postId) continue;
+
+                    // Se o usuário rolou até um Reel/Short já bloqueado, pula suavemente na direção do scroll
+                    if (entry.isIntersecting && entry.intersectionRatio >= 0.55 &&
+                        el.getAttribute('data-escudo-short-skipped') === '1' &&
+                        state.config.enabled) {
+                      pauseElementMedia(el);
+                      var sc = findScrollableAncestor(el);
+                      advanceShortSlide(el, sc, state.scrollDir || 1);
+                      continue;
+                    }
 
                     if (entry.isIntersecting && state.config.enabled && state.config.localAiEnabled) {
                       if (state.dwellTimers[postId] || el.dataset.antiAiBlocked === 'true') continue;
@@ -1268,7 +1513,7 @@ object AntiAiEngine {
                       delete state.dwellTimers[postId];
                     }
                   }
-                }, { threshold: 0.35 });
+                }, { threshold: [0.35, 0.55] });
               }
 
               function registerForVisualCheck(el) {
@@ -1348,6 +1593,14 @@ object AntiAiEngine {
                   if (el.getAttribute('data-anti-ai-text-sig') === sig) continue;
                   el.setAttribute('data-anti-ai-text-sig', sig);
 
+                  // Reaplica skip caso o SPA tenha reciclado o mesmo Short/Reel já marcado
+                  var shortKey = isShortSnapSlide(el) ? getShortKey(el) : '';
+                  if (shortKey && state.blockedShortKeys[shortKey]) {
+                    applyBlock(el, { rule: 'ONNX', tag: 'Pulado', reason: 'Já bloqueado', skipCountPost: true });
+                    blockedCount++;
+                    continue;
+                  }
+
                   var verdict = evaluatePost(el);
                   if (verdict) {
                     applyBlock(el, verdict);
@@ -1368,7 +1621,18 @@ object AntiAiEngine {
               function hookSpaAndScroll() {
                 if (state.spaHooked) return;
                 state.spaHooked = true;
-                window.addEventListener('scroll', scheduleScan, { passive: true });
+                window.addEventListener('scroll', function(ev) {
+                  try {
+                    var target = ev && ev.target;
+                    var currY = (target && typeof target.scrollTop === 'number')
+                      ? target.scrollTop
+                      : (window.scrollY || window.pageYOffset || 0);
+                    if (currY > state.lastScrollY + 4) state.scrollDir = 1;
+                    else if (currY < state.lastScrollY - 4) state.scrollDir = -1;
+                    state.lastScrollY = currY;
+                  } catch (e) {}
+                  scheduleScan();
+                }, { passive: true, capture: true });
                 window.addEventListener('popstate', scheduleScan);
                 window.addEventListener('DOMContentLoaded', function() {
                   startObserver();
@@ -1433,7 +1697,8 @@ object AntiAiEngine {
                     prev.useBlacklist !== nextConfig.useBlacklist ||
                     prev.blockAdsEnabled !== nextConfig.blockAdsEnabled ||
                     prev.localAiEnabled !== nextConfig.localAiEnabled ||
-                    JSON.stringify(prev.blacklist) !== JSON.stringify(nextConfig.blacklist)
+                    JSON.stringify(prev.blacklist) !== JSON.stringify(nextConfig.blacklist) ||
+                    JSON.stringify(prev.dislikedTopics) !== JSON.stringify(nextConfig.dislikedTopics)
                   ) {
                     restoreAllBlocked();
                   }
@@ -1446,7 +1711,8 @@ object AntiAiEngine {
                 detectAndPostThemeColor: detectAndPostThemeColor,
                 enterMarkMode: enterMarkMode,
                 exitMarkMode: exitMarkMode,
-                markVisibleVideoAsAi: markVisibleVideoAsAi
+                markVisibleVideoAsAi: markVisibleVideoAsAi,
+                dislikeVisibleVideo: dislikeVisibleVideo
               };
 
               injectStylesOnce();

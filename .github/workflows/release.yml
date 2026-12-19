@@ -104,6 +104,20 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "Tag da release: $TAG"
 
+      - name: Garantir modelo IA local FP32 embutido no APK
+        shell: bash
+        run: |
+          mkdir -p app/src/main/assets/models
+          MODEL_PATH="app/src/main/assets/models/ai_vs_real_fp32.onnx"
+          if [ ! -f "$MODEL_PATH" ] || [ "$(wc -c < "$MODEL_PATH")" -lt 50000000 ]; then
+            echo "Baixando modelo ONNX FP32 (55,7 MB) para embutir direto no APK..."
+            curl -fsSL --retry 3 \
+              "https://huggingface.co/onnx-community/ai-image-detect-distilled-ONNX/resolve/main/onnx/model.onnx" \
+              -o "$MODEL_PATH"
+          fi
+          rm -f app/src/main/assets/models/ai_vs_real_quant.onnx
+          ls -lh "$MODEL_PATH"
+
       - name: Compilar APK (Release assinado ou Debug pronto para teste)
         shell: bash
         env:
@@ -157,7 +171,11 @@ jobs:
                   print(f"ERRO: {model} nao encontrado no APK!", file=sys.stderr)
                   sys.exit(1)
               info = z.getinfo(model)
-              print(f"OK: {model} presente ({info.file_size / (1024*1024):.2f} MB, compress_type={info.compress_type})")
+              raw = z.read(model)
+              if b"ConvInteger" in raw:
+                  print(f"ERRO: {model} contem ConvInteger (incompativel com Android)!", file=sys.stderr)
+                  sys.exit(1)
+              print(f"OK: {model} presente ({info.file_size / (1024*1024):.2f} MB, compress_type={info.compress_type}, ConvInteger=0)")
           '
 
       - name: Salvar APK como artifact do workflow

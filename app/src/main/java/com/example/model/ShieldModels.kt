@@ -101,6 +101,7 @@ enum class BlockRuleType(val code: String, val labelPt: String) {
     HEURISTIC("HEURISTIC", "Heurística"),
     ONNX_VISUAL("ONNX", "IA Local"),
     AD("AD", "Anúncio / Publi"),
+    DISLIKED_TOPIC("DISLIKE", "Não Quero"),
     UNKNOWN("UNKNOWN", "Filtro IA");
 
     companion object {
@@ -137,6 +138,7 @@ data class ShieldSettings(
     val onnxModelUrl: String = DEFAULT_ONNX_MODEL_URL,
     val remoteRulesUrl: String = DEFAULT_REMOTE_RULES_URL,
     val blacklistedProfiles: List<String> = DEFAULT_BLACKLIST,
+    val dislikedTopics: List<String> = emptyList(),
 )
 
 data class RemoteRules(
@@ -170,11 +172,31 @@ sealed interface ModelDownloadState {
     data class Error(val message: String) : ModelDownloadState
 }
 
+sealed interface UpdateCheckState {
+    data object Idle : UpdateCheckState
+    data object Checking : UpdateCheckState
+    data class UpToDate(val currentVersion: String) : UpdateCheckState
+    data class Available(
+        val latestTag: String,
+        val releaseName: String,
+        val notes: String,
+        val downloadUrl: String,
+        val releasePageUrl: String,
+        val sizeBytes: Long,
+    ) : UpdateCheckState
+    data class Error(val message: String) : UpdateCheckState
+}
+
 sealed interface AppDestination {
     data object Dashboard : AppDestination
     data class Browser(val network: SocialNetwork) : AppDestination
     data object Blacklist : AppDestination
 }
+
+const val GITHUB_RELEASES_API_URL =
+    "https://api.github.com/repos/rtobiaszd/Antia/releases/latest"
+const val GITHUB_RELEASES_PAGE_URL =
+    "https://github.com/rtobiaszd/Antia/releases"
 
 const val DEFAULT_REMOTE_RULES_URL = ""
 

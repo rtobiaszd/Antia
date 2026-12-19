@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -131,6 +132,7 @@ private class EscudoJsBridge(
     private val onCheckImageRequested: (postId: String, imageUrl: String) -> Unit,
     private val onCheckImageDataRequested: (postId: String, dataUrl: String) -> Unit,
     private val onUserMarkFeedback: (isAi: Boolean, author: String?, imageUrl: String?, dataUrl: String?) -> Unit,
+    private val onUserDislikeTopic: (topics: List<String>, author: String?) -> Unit,
     private val onUserMarkModeChanged: (active: Boolean) -> Unit,
     private val onUserMarkNotFound: () -> Unit,
     private val onScanStatus: (scanned: Int, blocked: Int) -> Unit,
@@ -175,6 +177,22 @@ private class EscudoJsBridge(
                     val dataUrl = json.optString("dataUrl").takeIf { it.isNotBlank() }
                     mainHandler.post {
                         onUserMarkFeedback(isAi, author, imageUrl, dataUrl)
+                    }
+                }
+
+                "USER_DISLIKE_TOPIC" -> {
+                    val author = json.optString("author").takeIf { it.isNotBlank() }
+                    val topicsArr = json.optJSONArray("topics")
+                    val topics = buildList {
+                        if (topicsArr != null) {
+                            for (i in 0 until topicsArr.length()) {
+                                val t = topicsArr.optString(i).trim()
+                                if (t.isNotBlank()) add(t)
+                            }
+                        }
+                    }
+                    mainHandler.post {
+                        onUserDislikeTopic(topics, author)
                     }
                 }
 
@@ -238,6 +256,7 @@ fun SocialBrowserScreen(
     onClassifyImage: suspend (String) -> AiClassificationResult?,
     onClassifyVideoFrame: suspend (String) -> AiClassificationResult?,
     onTeachUserFeedback: (isAi: Boolean, author: String?, imageUrl: String?, dataUrl: String?) -> Unit,
+    onDislikeTopic: (topics: List<String>, author: String?) -> Unit,
     onClearLearningFeedback: () -> Unit,
     onToggleShield: () -> Unit,
     onToggleHideCompletely: () -> Unit,
@@ -253,6 +272,7 @@ fun SocialBrowserScreen(
     val latestOnClassify by rememberUpdatedState(onClassifyImage)
     val latestOnClassifyFrame by rememberUpdatedState(onClassifyVideoFrame)
     val latestOnTeachFeedback by rememberUpdatedState(onTeachUserFeedback)
+    val latestOnDislikeTopic by rememberUpdatedState(onDislikeTopic)
     val networkAdBlockEnabled = remember {
         AtomicBoolean(settings.isShieldActive && settings.blockAdsEnabled)
     }
@@ -369,6 +389,9 @@ fun SocialBrowserScreen(
                     onUserMarkFeedback = { isAi, author, imageUrl, dataUrl ->
                         latestOnTeachFeedback(isAi, author, imageUrl, dataUrl)
                     },
+                    onUserDislikeTopic = { topics, author ->
+                        latestOnDislikeTopic(topics, author)
+                    },
                     onUserMarkModeChanged = { active ->
                         isMarkModeActive = active
                     },
@@ -462,6 +485,7 @@ fun SocialBrowserScreen(
         settings.blockAdsEnabled,
         settings.localAiEnabled,
         settings.blacklistedProfiles,
+        settings.dislikedTopics,
         rules,
         webViewRef,
     ) {
@@ -495,47 +519,11 @@ fun SocialBrowserScreen(
         }
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(animatedStatusBarBg),
     ) {
-        val density = LocalDensity.current
-        val scope = rememberCoroutineScope()
-
-        val statusTopPx = with(density) {
-            WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
-        }
-        val navBottomPx = with(density) {
-            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx()
-        }
-        val edgeMarginPx = with(density) { 12.dp.toPx() }
-        val bottomDefaultOffsetPx = with(density) { 74.dp.toPx() }
-
-        val containerWidthPx = with(density) { maxWidth.toPx() }
-        val containerHeightPx = with(density) { maxHeight.toPx() }
-
-        var bubbleSize by remember { mutableStateOf(IntSize(width = 220, height = 140)) }
-        val bubbleOffsetX = remember { Animatable(0f) }
-        val bubbleOffsetY = remember { Animatable(0f) }
-        var initializedBubblePos by remember { mutableStateOf(false) }
-
-        LaunchedEffect(containerWidthPx, containerHeightPx, bubbleSize, statusTopPx, navBottomPx) {
-            val maxX = (containerWidthPx - bubbleSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-            val maxY = (containerHeightPx - bubbleSize.height - navBottomPx - edgeMarginPx)
-                .coerceAtLeast(statusTopPx + edgeMarginPx)
-            if (!initializedBubblePos && bubbleSize.width > 0 && containerWidthPx > 0) {
-                bubbleOffsetX.snapTo(maxX)
-                bubbleOffsetY.snapTo((maxY - bottomDefaultOffsetPx).coerceAtLeast(statusTopPx + edgeMarginPx))
-                initializedBubblePos = true
-            } else if (initializedBubblePos) {
-                bubbleOffsetX.snapTo(bubbleOffsetX.value.coerceIn(edgeMarginPx, maxX))
-                bubbleOffsetY.snapTo(
-                    bubbleOffsetY.value.coerceIn(statusTopPx + edgeMarginPx, maxY),
-                )
-            }
-        }
-
         // Full-screen WebView sem barra de URL ou cabeçalho fixo
         Column(
             modifier = Modifier
@@ -571,7 +559,109 @@ fun SocialBrowserScreen(
             )
         }
 
-        // Banner superior quando o modo "Marcar IA" estiver ativo
+        // Controles fixos no topo para não atrapalhar legendas e botões de Reels/Shorts/TikTok
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            DraggableShieldBubble(
+                isActive = settings.isShieldActive,
+                sessionBlockedCount = sessionBlockedCount,
+                onClick = { showQuickMenu = true },
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .semantics {
+                            contentDescription = "Não quero mais ver esse tipo de vídeo"
+                        }
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
+                                if (result == "false" || result == "null" || result == null) {
+                                    localToastMessage = "Nenhum vídeo visível para pular."
+                                }
+                            }
+                        }
+                        .testTag("dislike_video_button"),
+                    shape = CircleShape,
+                    color = Color(0xE8241117),
+                    border = BorderStroke(1.25.dp, Color(0xFFFB7185).copy(alpha = 0.78f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ThumbDown,
+                            contentDescription = null,
+                            tint = Color(0xFFFDA4AF),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Não quero",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFFFFE4E6),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .semantics {
+                            contentDescription = "Bloquear agora e ensinar como IA (1 clique)"
+                        }
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
+                                if (result == "false" || result == "null" || result == null) {
+                                    localToastMessage = "Nenhum vídeo ou post visível para marcar."
+                                }
+                            }
+                        }
+                        .testTag("mark_ai_button"),
+                    shape = CircleShape,
+                    color = Color(0xE8241A08),
+                    border = BorderStroke(1.25.dp, Color(0xFFF59E0B).copy(alpha = 0.85f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Flag,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Marcar IA",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFFFDE68A),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Banner superior quando o modo "Marcar IA" estiver ativo (abaixo dos botões do topo)
         AnimatedVisibility(
             visible = isMarkModeActive,
             enter = fadeIn(tween(150)),
@@ -579,7 +669,7 @@ fun SocialBrowserScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 64.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -621,7 +711,7 @@ fun SocialBrowserScreen(
             }
         }
 
-        // Feedback rápido após ensinar o modelo local
+        // Feedback rápido abaixo dos botões do topo
         val activeToast = localToastMessage ?: learningFeedback
         AnimatedVisibility(
             visible = !activeToast.isNullOrBlank() && !isMarkModeActive,
@@ -630,7 +720,7 @@ fun SocialBrowserScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 64.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -656,105 +746,6 @@ fun SocialBrowserScreen(
                     )
                 }
             }
-        }
-
-        // Conjunto flutuante arrastável: botão "Marcar IA" + Bubble do escudo
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .offset {
-                    IntOffset(
-                        x = bubbleOffsetX.value.roundToInt(),
-                        y = bubbleOffsetY.value.roundToInt(),
-                    )
-                }
-                .onSizeChanged { size -> bubbleSize = size }
-                .pointerInput(containerWidthPx, containerHeightPx, statusTopPx, navBottomPx) {
-                    detectDragGestures(
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val maxX = (containerWidthPx - bubbleSize.width - edgeMarginPx)
-                                .coerceAtLeast(edgeMarginPx)
-                            val minY = statusTopPx + edgeMarginPx
-                            val maxY = (containerHeightPx - bubbleSize.height - navBottomPx - edgeMarginPx)
-                                .coerceAtLeast(minY)
-                            scope.launch {
-                                bubbleOffsetX.snapTo(
-                                    (bubbleOffsetX.value + dragAmount.x).coerceIn(edgeMarginPx, maxX),
-                                )
-                                bubbleOffsetY.snapTo(
-                                    (bubbleOffsetY.value + dragAmount.y).coerceIn(minY, maxY),
-                                )
-                            }
-                        },
-                        onDragEnd = {
-                            val maxX = (containerWidthPx - bubbleSize.width - edgeMarginPx)
-                                .coerceAtLeast(edgeMarginPx)
-                            val midX = containerWidthPx / 2f
-                            val targetX = if (bubbleOffsetX.value + bubbleSize.width / 2f < midX) {
-                                edgeMarginPx
-                            } else {
-                                maxX
-                            }
-                            scope.launch {
-                                bubbleOffsetX.animateTo(
-                                    targetValue = targetX,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                    ),
-                                )
-                            }
-                        },
-                    )
-                },
-        ) {
-            Surface(
-                modifier = Modifier
-                    .height(48.dp)
-                    .semantics {
-                        contentDescription = "Bloquear agora e ensinar como IA (1 clique)"
-                    }
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
-                            if (result == "false" || result == "null" || result == null) {
-                                localToastMessage = "Nenhum vídeo ou post visível para marcar."
-                            }
-                        }
-                    }
-                    .testTag("mark_ai_button"),
-                shape = CircleShape,
-                color = Color(0xE8241A08),
-                border = BorderStroke(1.25.dp, Color(0xFFF59E0B).copy(alpha = 0.85f)),
-                shadowElevation = 8.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Flag,
-                        contentDescription = null,
-                        tint = Color(0xFFFBBF24),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Marcar IA",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color(0xFFFDE68A),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            DraggableShieldBubble(
-                isActive = settings.isShieldActive,
-                sessionBlockedCount = sessionBlockedCount,
-                onClick = { showQuickMenu = true },
-            )
         }
     }
 
@@ -782,6 +773,14 @@ fun SocialBrowserScreen(
                     webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
                         if (result == "false" || result == "null" || result == null) {
                             webViewRef?.evaluateJavascript(AntiAiEngine.buildEnterMarkModeScript(), null)
+                        }
+                    }
+                },
+                onDislikeCurrentVideo = {
+                    showQuickMenu = false
+                    webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
+                        if (result == "false" || result == "null" || result == null) {
+                            localToastMessage = "Nenhum vídeo visível para pular."
                         }
                     }
                 },
@@ -900,6 +899,7 @@ private fun QuickShieldModalContent(
     onToggleShield: () -> Unit,
     onToggleHideCompletely: () -> Unit,
     onMarkCurrentVideoAsAi: () -> Unit,
+    onDislikeCurrentVideo: () -> Unit,
     onRescanNow: () -> Unit,
     onGoBackInPage: () -> Unit,
     onReload: () -> Unit,
@@ -1066,6 +1066,31 @@ private fun QuickShieldModalContent(
             Text(
                 text = "Marcar vídeo atual como IA e ensinar modelo",
                 color = Color(0xFFFDE68A),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        OutlinedButton(
+            onClick = onDislikeCurrentVideo,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, Color(0xFFFB7185).copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("modal_dislike_video_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ThumbDown,
+                contentDescription = null,
+                tint = Color(0xFFFDA4AF),
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Não quero mais ver esse tipo de vídeo",
+                color = Color(0xFFFFE4E6),
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

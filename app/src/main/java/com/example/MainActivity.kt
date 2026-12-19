@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                                 onResetFeedbackLearning = viewModel::resetFeedbackLearning,
                                 onRefreshRules = { viewModel.refreshRemoteRules(silent = false) },
                                 onSaveRulesUrl = viewModel::updateRemoteRulesUrl,
+                                onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                                 onOpenNetwork = viewModel::openNetwork,
                                 onOpenBlacklist = viewModel::openBlacklist,
                                 onResetStats = viewModel::resetAllStats,
@@ -103,6 +104,13 @@ class MainActivity : ComponentActivity() {
                                         networkName = destination.network.displayName,
                                     )
                                 },
+                                onDislikeTopic = { topics, author ->
+                                    viewModel.dislikeVideoTopic(
+                                        topics = topics,
+                                        author = author,
+                                        networkName = destination.network.displayName,
+                                    )
+                                },
                                 onClearLearningFeedback = viewModel::clearLearningFeedback,
                                 onToggleShield = viewModel::toggleShieldActive,
                                 onToggleHideCompletely = {
@@ -116,8 +124,12 @@ class MainActivity : ComponentActivity() {
                         AppDestination.Blacklist -> {
                             BlacklistScreen(
                                 profiles = uiState.settings.blacklistedProfiles,
+                                dislikedTopics = uiState.settings.dislikedTopics,
                                 onAddProfile = viewModel::addBlacklistProfile,
                                 onRemoveProfile = viewModel::removeBlacklistProfile,
+                                onAddDislikedTopic = viewModel::addDislikedTopic,
+                                onRemoveDislikedTopic = viewModel::removeDislikedTopic,
+                                onClearDislikedTopics = viewModel::clearDislikedTopics,
                                 onResetDefaults = viewModel::resetBlacklistDefaults,
                                 onBack = viewModel::navigateHome,
                             )

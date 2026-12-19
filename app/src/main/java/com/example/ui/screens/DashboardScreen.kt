@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -48,9 +50,13 @@ import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,8 +97,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.model.SocialNetwork
+import com.example.model.UpdateCheckState
 import com.example.shortcuts.PinnedShortcutHelper
 import com.example.shortcuts.ShortcutResult
 import com.example.ui.components.LocalAiOnnxCard
@@ -122,6 +130,7 @@ fun DashboardScreen(
     onResetFeedbackLearning: () -> Unit,
     onRefreshRules: () -> Unit,
     onSaveRulesUrl: (String) -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenNetwork: (SocialNetwork) -> Unit,
     onOpenBlacklist: () -> Unit,
     onResetStats: () -> Unit,
@@ -232,6 +241,19 @@ fun DashboardScreen(
                     DashboardHeader(isActive = state.settings.isShieldActive)
                 }
 
+                val updateAvailable = state.updateState as? UpdateCheckState.Available
+                if (updateAvailable != null) {
+                    item {
+                        AppUpdateBannerCard(
+                            update = updateAvailable,
+                            onDownloadClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateAvailable.downloadUrl))
+                                runCatching { context.startActivity(intent) }
+                            },
+                        )
+                    }
+                }
+
                 item {
                     ShieldHeroToggle(
                         isActive = state.settings.isShieldActive,
@@ -309,6 +331,17 @@ fun DashboardScreen(
                         onToggleBlockSpam = onToggleBlockSpamProfiles,
                         onToggleBlockAds = onToggleBlockAds,
                         onManageBlacklist = onOpenBlacklist,
+                    )
+                }
+
+                item {
+                    AppVersionUpdateCard(
+                        updateState = state.updateState,
+                        onCheckUpdates = onCheckUpdates,
+                        onOpenRelease = { url ->
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            runCatching { context.startActivity(intent) }
+                        },
                     )
                 }
 
@@ -1130,6 +1163,168 @@ private fun SettingSwitchRow(
                 uncheckedBorderColor = MaterialTheme.colorScheme.outline,
             ),
         )
+    }
+}
+
+@Composable
+private fun AppUpdateBannerCard(
+    update: UpdateCheckState.Available,
+    onDownloadClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = ShieldEmeraldContainer,
+        border = BorderStroke(1.25.dp, ShieldEmeraldBright.copy(alpha = 0.7f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = ShieldEmeraldBright,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Nova versão disponível: ${update.latestTag}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Instalada: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (update.notes.isNotBlank()) {
+                Text(
+                    text = update.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onDownloadClick,
+                shape = MaterialTheme.shapes.medium,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ShieldEmeraldBright,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("download_app_update_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Baixar atualização ${update.latestTag}",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppVersionUpdateCard(
+    updateState: UpdateCheckState,
+    onCheckUpdates: () -> Unit,
+    onOpenRelease: (String) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = ShieldEmeraldBright,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Versão v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = when (updateState) {
+                        UpdateCheckState.Idle -> "Atualização automática via GitHub Releases"
+                        UpdateCheckState.Checking -> "Verificando nova release..."
+                        is UpdateCheckState.UpToDate -> "Você já está na versão mais recente"
+                        is UpdateCheckState.Available -> "Disponível: ${updateState.latestTag}"
+                        is UpdateCheckState.Error -> updateState.message
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (updateState) {
+                        is UpdateCheckState.Available -> ShieldEmeraldBright
+                        is UpdateCheckState.Error -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            when (updateState) {
+                UpdateCheckState.Checking -> CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = ShieldEmeraldBright,
+                )
+                is UpdateCheckState.Available -> TextButton(
+                    onClick = { onOpenRelease(updateState.downloadUrl) },
+                    modifier = Modifier.testTag("card_update_button"),
+                ) {
+                    Text(
+                        text = "Baixar",
+                        color = ShieldEmeraldBright,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                else -> TextButton(
+                    onClick = onCheckUpdates,
+                    modifier = Modifier.testTag("check_updates_button"),
+                ) {
+                    Text(
+                        text = "Verificar",
+                        color = ShieldEmeraldBright,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
     }
 }
 
