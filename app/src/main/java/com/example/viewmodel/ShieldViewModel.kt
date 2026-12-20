@@ -39,6 +39,7 @@ data class ShieldUiState(
     val updateState: UpdateCheckState = UpdateCheckState.Idle,
     val destination: AppDestination = AppDestination.Dashboard,
     val sessionBlockedCount: Int = 0,
+    val communitySyncCount: Int = 0,
     val recentEvents: List<BlockedEvent> = emptyList(),
 )
 
@@ -67,6 +68,33 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         checkForUpdates(silent = true)
         if (_uiState.value.settings.remoteRulesUrl.isNotBlank()) {
             refreshRemoteRules(silent = true)
+        }
+        viewModelScope.launch {
+            communityAiRepository.observeCommunityReports().collect { reports ->
+                if (reports.isNotEmpty()) {
+                    val cloudAuthors = reports.map { it.author.trim().removePrefix("@").lowercase() }
+                        .filter { it.isNotBlank() }
+                    val cloudTopics = reports.flatMap { it.topics }
+                        .map { it.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+
+                    val curBlacklist = _uiState.value.settings.blacklistedProfiles
+                    val newBlacklist = (curBlacklist + cloudAuthors).distinct().sorted()
+
+                    val curTopics = _uiState.value.settings.dislikedTopics
+                    val newTopics = (curTopics + cloudTopics).distinct().sorted()
+
+                    _uiState.update { current ->
+                        current.copy(
+                            settings = current.settings.copy(
+                                blacklistedProfiles = newBlacklist,
+                                dislikedTopics = newTopics,
+                            ),
+                            communitySyncCount = reports.size,
+                        )
+                    }
+                }
+            }
         }
         if (_uiState.value.settings.localAiEnabled && localAiDetector.isReady()) {
             viewModelScope.launch {
@@ -435,6 +463,17 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
             },
             networkName = networkName,
         )
+
+        viewModelScope.launch {
+            try {
+                communityAiRepository.reportAiContent(
+                    author = cleanAuthor ?: author.orEmpty(),
+                    topics = addedLabels.ifEmpty { topics },
+                    imageUrl = "",
+                    networkName = networkName,
+                )
+            } catch (_: Exception) {}
+        }
 
         val message = when {
             addedLabels.isNotEmpty() -> "Não mostraremos mais vídeos de: ${addedLabels.take(2).joinToString(", ")}"

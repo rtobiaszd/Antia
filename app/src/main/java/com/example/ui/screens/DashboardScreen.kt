@@ -271,6 +271,7 @@ fun DashboardScreen(
                         blockedByHeuristic = state.stats.blockedByHeuristic,
                         blockedByOnnx = state.stats.blockedByOnnx,
                         blockedByAd = state.stats.blockedByAd,
+                        communitySyncCount = state.communitySyncCount,
                         onResetClick = { showResetDialog = true },
                     )
                 }
@@ -655,6 +656,7 @@ private fun StatsCard(
     blockedByHeuristic: Int,
     blockedByOnnx: Int,
     blockedByAd: Int,
+    communitySyncCount: Int = 0,
     onResetClick: () -> Unit,
 ) {
     Surface(
@@ -765,7 +767,12 @@ private fun StatsCard(
                         color = Color(0xFFFBBF24),
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(modifier = Modifier.weight(1f))
+                    RuleCounterChip(
+                        label = "Nuvem Comunitária",
+                        count = communitySyncCount,
+                        color = Color(0xFF38BDF8),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

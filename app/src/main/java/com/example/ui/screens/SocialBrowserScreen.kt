@@ -793,23 +793,13 @@ fun SocialBrowserScreen(
                 canGoBack = canGoBack,
                 onToggleShield = onToggleShield,
                 onToggleHideCompletely = onToggleHideCompletely,
-                onMarkCurrentVideoAsAi = {
-                    showQuickMenu = false
-                    webViewRef?.evaluateJavascript(AntiAiEngine.buildMarkVisibleVideoScript()) { result ->
-                        if (result != null && result.contains("SWIPE_NEXT")) {
-                            swipeCoordinator.swipeNext(webViewRef)
-                        } else if (result == "false" || result == "null" || result == null) {
-                            webViewRef?.evaluateJavascript(AntiAiEngine.buildEnterMarkModeScript(), null)
-                        }
-                    }
-                },
-                onDislikeCurrentVideo = {
+                onUnifiedBlock = {
                     showQuickMenu = false
                     webViewRef?.evaluateJavascript(AntiAiEngine.buildDislikeVisibleVideoScript()) { result ->
                         if (result != null && result.contains("SWIPE_NEXT")) {
                             swipeCoordinator.swipeNext(webViewRef)
                         } else if (result == "false" || result == "null" || result == null) {
-                            localToastMessage = "Nenhum vídeo visível para pular."
+                            webViewRef?.evaluateJavascript(AntiAiEngine.buildEnterMarkModeScript(), null)
                         }
                     }
                 },
@@ -927,8 +917,7 @@ private fun QuickShieldModalContent(
     canGoBack: Boolean,
     onToggleShield: () -> Unit,
     onToggleHideCompletely: () -> Unit,
-    onMarkCurrentVideoAsAi: () -> Unit,
-    onDislikeCurrentVideo: () -> Unit,
+    onUnifiedBlock: () -> Unit,
     onRescanNow: () -> Unit,
     onGoBackInPage: () -> Unit,
     onReload: () -> Unit,
@@ -1075,52 +1064,30 @@ private fun QuickShieldModalContent(
             }
         }
 
-        // Ação direta para marcar vídeo atual e ensinar o modelo local
-        OutlinedButton(
-            onClick = onMarkCurrentVideoAsAi,
+        // Ação única e unificada: Não quero ver mais / Bloquear IA
+        Button(
+            onClick = onUnifiedBlock,
             shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f)),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFFE11D48),
+                contentColor = Color.White,
+            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .testTag("modal_mark_current_video_ai_button"),
+                .height(50.dp)
+                .testTag("modal_unified_block_button"),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Flag,
+                imageVector = Icons.Rounded.Close,
                 contentDescription = null,
-                tint = Color(0xFFFBBF24),
-                modifier = Modifier.size(18.dp),
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Marcar vídeo atual como IA e ensinar modelo",
-                color = Color(0xFFFDE68A),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        OutlinedButton(
-            onClick = onDislikeCurrentVideo,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, Color(0xFFFB7185).copy(alpha = 0.7f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("modal_dislike_video_button"),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ThumbDown,
-                contentDescription = null,
-                tint = Color(0xFFFDA4AF),
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Não quero mais ver esse tipo de vídeo",
-                color = Color(0xFFFFE4E6),
-                style = MaterialTheme.typography.labelLarge,
+                text = "Não quero ver mais / Bloquear IA",
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
