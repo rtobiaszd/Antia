@@ -48,6 +48,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
     private val rulesService = RulesService(application)
     private val localAiDetector = LocalAiDetector(application)
     private val appUpdateService = AppUpdateService()
+    private val communityAiRepository = com.example.data.CommunityAiRepository(application)
     private val eventIdCounter = AtomicLong(1L)
     private var downloadJob: Job? = null
 
@@ -268,6 +269,16 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                     reason = blockedAuthor?.let { "Ensinado pelo usuário ($it)" } ?: "Ensinado pelo usuário",
                     networkName = networkName,
                 )
+                viewModelScope.launch {
+                    try {
+                        communityAiRepository.reportAiContent(
+                            author = author.orEmpty(),
+                            topics = emptyList(),
+                            imageUrl = imageUrl ?: dataUrl.orEmpty(),
+                            networkName = networkName,
+                        )
+                    } catch (_: Exception) {}
+                }
             }
 
             val message = if (isAi) {

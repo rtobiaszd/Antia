@@ -1,0 +1,11 @@
+{
+  "entities": {
+    "CommunityReports": {
+      "path": "community_reports/{reportId}",
+      "rules": {
+        "read": "true",
+        "write": "request.auth != null && request.resource.data.userId == request.auth.uid"
+      }
+    }
+  }
+}
