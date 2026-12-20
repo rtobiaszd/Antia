@@ -20,7 +20,10 @@ abstract class ShieldLocalDatabase : RoomDatabase() {
                     context.applicationContext,
                     ShieldLocalDatabase::class.java,
                     "shield_local_cache.db",
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

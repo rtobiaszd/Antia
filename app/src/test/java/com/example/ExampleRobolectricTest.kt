@@ -19,3 +19,5 @@ class ExampleRobolectricTest {
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
   }
 }
+
+

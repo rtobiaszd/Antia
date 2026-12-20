@@ -8,10 +8,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.tasks.await
 
 data class CommunityAiReport(
@@ -26,30 +28,61 @@ data class CommunityAiReport(
 
 class CommunityAiRepository(private val context: Context) {
 
-    private val localDb = ShieldLocalDatabase.getInstance(context)
-    val localDao = localDb.blockedEntryDao()
+    private val localDb by lazy {
+        ShieldLocalDatabase.getInstance(context)
+    }
 
-    private fun getDb(): FirebaseFirestore {
-        val dbId = runCatching { context.getString(com.example.R.string.firestore_database_id) }.getOrNull()
-        return if (!dbId.isNullOrBlank() && dbId != "(default)") {
-            try {
-                FirebaseFirestore.getInstance(dbId)
-            } catch (e: Exception) {
-                Log.w("CommunityAiRepository", "Fallback to default Firestore: ${e.message}")
-                Firebase.firestore
-            }
-        } else {
+    private val localDao get() = localDb.blockedEntryDao()
+
+    private fun getDbSafe(): FirebaseFirestore? {
+        // 1. Tenta conectar no banco padrão (default) do Firestore do projeto Firebase
+        return try {
             Firebase.firestore
+        } catch (e1: Exception) {
+            Log.w("CommunityAiRepository", "Default Firestore not ready: ${e1.message}")
+            try {
+                val dbId = runCatching { context.getString(com.example.R.string.firestore_database_id) }.getOrNull()
+                if (!dbId.isNullOrBlank() && dbId != "(default)") {
+                    FirebaseFirestore.getInstance(dbId)
+                } else null
+            } catch (e2: Exception) {
+                Log.w("CommunityAiRepository", "Named Firestore not ready: ${e2.message}")
+                null
+            }
         }
     }
 
-    suspend fun getLocalProfiles(): List<String> = localDao.getAllProfiles()
+    suspend fun getLocalProfiles(): List<String> = try {
+        localDao.getAllProfiles()
+    } catch (e: Exception) {
+        Log.w("CommunityAiRepository", "Could not get local profiles: ${e.message}")
+        emptyList()
+    }
 
-    suspend fun getLocalTopics(): List<String> = localDao.getAllTopics()
+    suspend fun getLocalTopics(): List<String> = try {
+        localDao.getAllTopics()
+    } catch (e: Exception) {
+        Log.w("CommunityAiRepository", "Could not get local topics: ${e.message}")
+        emptyList()
+    }
 
-    fun observeLocalEntriesFlow(): Flow<List<BlockedEntry>> = localDao.getAllEntriesFlow()
+    fun observeLocalEntriesFlow(): Flow<List<BlockedEntry>> = flow {
+        try {
+            localDao.getAllEntriesFlow().collect { emit(it) }
+        } catch (e: Exception) {
+            Log.w("CommunityAiRepository", "Local entries flow caught: ${e.message}")
+            emit(emptyList())
+        }
+    }
 
-    fun getLocalEntriesCountFlow(): Flow<Int> = localDao.getCountFlow()
+    fun getLocalEntriesCountFlow(): Flow<Int> = flow {
+        try {
+            localDao.getCountFlow().collect { emit(it) }
+        } catch (e: Exception) {
+            Log.w("CommunityAiRepository", "Local count flow caught: ${e.message}")
+            emit(0)
+        }
+    }
 
     suspend fun recordLocalBlockAndSync(
         author: String,
@@ -60,29 +93,33 @@ class CommunityAiRepository(private val context: Context) {
         val cleanAuthor = author.trim().removePrefix("@").lowercase()
         val cleanTopics = topics.map { it.trim().lowercase() }.filter { it.isNotBlank() }
 
-        // 1. Salva imediatamente no banco de dados local cópia do cliente (busca instantânea a 0ms)
-        if (cleanAuthor.isNotBlank()) {
-            localDao.upsertEntry(
-                BlockedEntry(
-                    id = "profile:$cleanAuthor",
-                    type = "PROFILE",
-                    value = cleanAuthor,
-                    source = "LOCAL",
-                ),
-            )
-        }
-        for (topic in cleanTopics) {
-            localDao.upsertEntry(
-                BlockedEntry(
-                    id = "topic:$topic",
-                    type = "TOPIC",
-                    value = topic,
-                    source = "LOCAL",
-                ),
-            )
+        // 1. Salva imediatamente no banco local do cliente a 0ms (totalmente offline e instantâneo)
+        try {
+            if (cleanAuthor.isNotBlank()) {
+                localDao.upsertEntry(
+                    BlockedEntry(
+                        id = "profile:$cleanAuthor",
+                        type = "PROFILE",
+                        value = cleanAuthor,
+                        source = "LOCAL",
+                    ),
+                )
+            }
+            for (topic in cleanTopics) {
+                localDao.upsertEntry(
+                    BlockedEntry(
+                        id = "topic:$topic",
+                        type = "TOPIC",
+                        value = topic,
+                        source = "LOCAL",
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("CommunityAiRepository", "Failed to save block locally: ${e.message}")
         }
 
-        // 2. Sincroniza em segundo plano com a nuvem Firestore
+        // 2. Sincroniza em segundo plano com a nuvem Firestore sem bloquear a interface
         if (cleanAuthor.isNotBlank() || cleanTopics.isNotEmpty()) {
             val data = hashMapOf(
                 "userId" to "community_user",
@@ -94,99 +131,94 @@ class CommunityAiRepository(private val context: Context) {
                 "timestampMs" to System.currentTimeMillis(),
             )
             try {
-                getDb().collection("community_reports").add(data).await()
-                Log.d("CommunityAiRepository", "User block synced to primary Firestore")
-            } catch (e: Exception) {
-                Log.w("CommunityAiRepository", "Primary sync failed, trying fallback: ${e.message}")
-                try {
-                    Firebase.firestore.collection("community_reports").add(data).await()
-                    Log.d("CommunityAiRepository", "User block synced to fallback Firestore")
-                } catch (e2: Exception) {
-                    Log.e("CommunityAiRepository", "Could not sync block to Firestore", e2)
+                val db = getDbSafe()
+                if (db != null) {
+                    db.collection("community_reports").add(data).await()
+                    Log.d("CommunityAiRepository", "Report synced to Firestore successfully")
                 }
+            } catch (e: Exception) {
+                Log.w("CommunityAiRepository", "Cloud sync skipped: ${e.message}")
             }
         }
     }
 
-    suspend fun syncIncrementalFromCloud(reports: List<CommunityAiReport>): Int {
-        if (reports.isEmpty()) return 0
-        val existingIds = localDao.getAllIds().toSet()
-        val missingEntries = mutableListOf<BlockedEntry>()
+    suspend fun syncIncrementalFromCloud(reports: List<CommunityAiReport>): Int = try {
+        if (reports.isEmpty()) 0 else {
+            val existingIds = localDao.getAllIds().toSet()
+            val missingEntries = mutableListOf<BlockedEntry>()
 
-        for (report in reports) {
-            val author = report.author.trim().removePrefix("@").lowercase()
-            if (author.isNotBlank()) {
-                val profileId = "profile:$author"
-                if (!existingIds.contains(profileId)) {
-                    missingEntries.add(
-                        BlockedEntry(
-                            id = profileId,
-                            type = "PROFILE",
-                            value = author,
-                            source = "COMMUNITY",
-                            timestampMs = report.timestampMs,
-                        ),
-                    )
-                }
-            }
-            for (topic in report.topics) {
-                val cleanTopic = topic.trim().lowercase()
-                if (cleanTopic.isNotBlank()) {
-                    val topicId = "topic:$cleanTopic"
-                    if (!existingIds.contains(topicId)) {
+            for (report in reports) {
+                val author = report.author.trim().removePrefix("@").lowercase()
+                if (author.isNotBlank()) {
+                    val profileId = "profile:$author"
+                    if (!existingIds.contains(profileId)) {
                         missingEntries.add(
                             BlockedEntry(
-                                id = topicId,
-                                type = "TOPIC",
-                                value = cleanTopic,
+                                id = profileId,
+                                type = "PROFILE",
+                                value = author,
                                 source = "COMMUNITY",
                                 timestampMs = report.timestampMs,
                             ),
                         )
                     }
                 }
+                for (topic in report.topics) {
+                    val cleanTopic = topic.trim().lowercase()
+                    if (cleanTopic.isNotBlank()) {
+                        val topicId = "topic:$cleanTopic"
+                        if (!existingIds.contains(topicId)) {
+                            missingEntries.add(
+                                BlockedEntry(
+                                    id = topicId,
+                                    type = "TOPIC",
+                                    value = cleanTopic,
+                                    source = "COMMUNITY",
+                                    timestampMs = report.timestampMs,
+                                ),
+                            )
+                        }
+                    }
+                }
             }
-        }
 
-        if (missingEntries.isNotEmpty()) {
-            localDao.insertAllIfMissing(missingEntries)
-            Log.d("CommunityAiRepository", "Incremental sync inserted ${missingEntries.size} new blocked items locally")
+            if (missingEntries.isNotEmpty()) {
+                localDao.insertAllIfMissing(missingEntries)
+                Log.d("CommunityAiRepository", "Incremental sync inserted ${missingEntries.size} new blocked items locally")
+            }
+            missingEntries.size
         }
-        return missingEntries.size
+    } catch (e: Exception) {
+        Log.w("CommunityAiRepository", "Incremental cloud sync error: ${e.message}")
+        0
     }
 
     fun observeCommunityReports(): Flow<List<CommunityAiReport>> = callbackFlow {
-        var activeDb = getDb()
-        var registration = try {
-            activeDb.collection("community_reports")
-                .limit(250)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w("CommunityAiRepository", "Primary db listener error: ${error.message}")
-                        if (activeDb != Firebase.firestore) {
-                            try {
-                                activeDb = Firebase.firestore
-                                activeDb.collection("community_reports")
-                                    .limit(250)
-                                    .addSnapshotListener { fbSnap, fbErr ->
-                                        if (fbErr == null && fbSnap != null) {
-                                            trySend(parseReports(fbSnap.documents))
-                                        }
-                                    }
-                            } catch (_: Exception) {}
+        var registration: ListenerRegistration? = null
+        try {
+            val db = getDbSafe()
+            if (db != null) {
+                registration = db.collection("community_reports")
+                    .limit(250)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.w("CommunityAiRepository", "Cloud snapshot listener error: ${error.message}")
+                            return@addSnapshotListener
                         }
-                        return@addSnapshotListener
+                        if (snapshot != null) {
+                            trySend(parseReports(snapshot.documents))
+                        }
                     }
-                    if (snapshot != null) {
-                        trySend(parseReports(snapshot.documents))
-                    }
-                }
+            }
         } catch (e: Exception) {
-            Log.e("CommunityAiRepository", "Error setting up cloud listener", e)
-            null
+            Log.w("CommunityAiRepository", "Error setting up cloud listener: ${e.message}")
         }
 
-        awaitClose { registration?.remove() }
+        awaitClose {
+            try {
+                registration?.remove()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun parseReports(docs: List<DocumentSnapshot>): List<CommunityAiReport> {
