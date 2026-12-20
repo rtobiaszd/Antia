@@ -447,6 +447,7 @@ fun SocialBrowserScreen(
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
             cookieManager.setAcceptThirdPartyCookies(this, true)
+            cookieManager.flush()
 
             this.settings.apply {
                 javaScriptEnabled = true
