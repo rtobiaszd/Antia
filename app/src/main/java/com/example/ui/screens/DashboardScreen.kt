@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -42,11 +48,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddToHomeScreen
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GppMaybe
-import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Shield
@@ -57,7 +62,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +74,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,14 +102,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
+import com.example.model.LaunchMode
 import com.example.model.SocialNetwork
 import com.example.model.UpdateCheckState
+import com.example.overlay.NativeLaunchResult
+import com.example.overlay.OverlayLauncherHelper
+import com.example.overlay.ShieldOverlayService
 import com.example.shortcuts.PinnedShortcutHelper
 import com.example.shortcuts.ShortcutResult
-import com.example.ui.components.LocalAiOnnxCard
-import com.example.ui.components.RemoteRulesSyncCard
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldBright
 import com.example.ui.theme.ShieldEmeraldContainer
@@ -119,26 +131,54 @@ import kotlinx.coroutines.launch
 fun DashboardScreen(
     state: ShieldUiState,
     onToggleShield: () -> Unit,
-    onToggleHideCompletely: (Boolean) -> Unit,
-    onToggleBlockSpamProfiles: (Boolean) -> Unit,
-    onToggleBlockAds: (Boolean) -> Unit,
-    onToggleLocalAi: (Boolean) -> Unit,
-    onStartModelDownload: () -> Unit,
-    onCancelModelDownload: () -> Unit,
-    onDeleteModel: () -> Unit,
-    onSaveModelUrl: (String) -> Unit,
-    onResetFeedbackLearning: () -> Unit,
-    onRefreshRules: () -> Unit,
-    onSaveRulesUrl: (String) -> Unit,
+    onSelectLaunchMode: (LaunchMode) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenNetwork: (SocialNetwork) -> Unit,
-    onOpenBlacklist: () -> Unit,
     onResetStats: () -> Unit,
 ) {
     var showResetDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    var hasOverlayPermission by remember {
+        mutableStateOf(OverlayLauncherHelper.hasOverlayPermission(context))
+    }
+    val isOverlayRunning by ShieldOverlayService.isRunning.collectAsStateWithLifecycle()
+    var pendingOverlayAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        pendingOverlayAction?.invoke()
+        pendingOverlayAction = null
+    }
+
+    fun runWithNotificationCheck(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingOverlayAction = action
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        action()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = OverlayLauncherHelper.hasOverlayPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     if (showResetDialog) {
         AlertDialog(
@@ -266,34 +306,78 @@ fun DashboardScreen(
                     StatsCard(
                         blockedToday = state.stats.blockedToday,
                         blockedTotal = state.stats.blockedTotal,
-                        blockedByLabel = state.stats.blockedByLabel,
-                        blockedByBlacklist = state.stats.blockedByBlacklist,
-                        blockedByHeuristic = state.stats.blockedByHeuristic,
-                        blockedByOnnx = state.stats.blockedByOnnx,
-                        blockedByAd = state.stats.blockedByAd,
                         communitySyncCount = state.communitySyncCount,
                         onResetClick = { showResetDialog = true },
                     )
                 }
 
                 item {
-                    LocalAiOnnxCard(
-                        localAiEnabled = state.settings.localAiEnabled,
-                        modelUrl = state.settings.onnxModelUrl,
-                        modelState = state.modelState,
-                        feedbackStats = state.feedbackStats,
-                        onToggleLocalAi = onToggleLocalAi,
-                        onStartDownload = onStartModelDownload,
-                        onCancelDownload = onCancelModelDownload,
-                        onDeleteModel = onDeleteModel,
-                        onSaveModelUrl = onSaveModelUrl,
-                        onResetFeedbackLearning = onResetFeedbackLearning,
-                    )
-                }
-
-                item {
                     SocialNetworksSection(
-                        onOpenNetwork = onOpenNetwork,
+                        launchMode = state.settings.preferredLaunchMode,
+                        hasOverlayPermission = hasOverlayPermission,
+                        isOverlayRunning = isOverlayRunning,
+                        onSelectLaunchMode = onSelectLaunchMode,
+                        onGrantOverlayPermission = {
+                            OverlayLauncherHelper.openOverlayPermissionSettings(context)
+                        },
+                        onToggleStandaloneOverlay = { enable ->
+                            if (enable) {
+                                if (!hasOverlayPermission) {
+                                    OverlayLauncherHelper.openOverlayPermissionSettings(context)
+                                } else {
+                                    runWithNotificationCheck {
+                                        OverlayLauncherHelper.startOverlay(context, null)
+                                    }
+                                }
+                            } else {
+                                OverlayLauncherHelper.stopOverlay(context)
+                            }
+                        },
+                        onOpenNetwork = { network ->
+                            if (network.isOfflineLab || state.settings.preferredLaunchMode == LaunchMode.PWA) {
+                                onOpenNetwork(network)
+                            } else {
+                                if (!OverlayLauncherHelper.hasOverlayPermission(context)) {
+                                    hasOverlayPermission = false
+                                    OverlayLauncherHelper.openOverlayPermissionSettings(context)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.overlay_permission_desc),
+                                        )
+                                    }
+                                } else {
+                                    runWithNotificationCheck {
+                                        when (val result = OverlayLauncherHelper.launchNativeAppWithOverlay(context, network)) {
+                                            is NativeLaunchResult.Launched -> {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        context.getString(
+                                                            R.string.overlay_launched_feedback,
+                                                            network.displayName,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            is NativeLaunchResult.AppNotInstalled -> {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        context.getString(
+                                                            R.string.overlay_app_not_installed,
+                                                            network.displayName,
+                                                        ),
+                                                    )
+                                                }
+                                                onOpenNetwork(network)
+                                            }
+                                            is NativeLaunchResult.NeedsOverlayPermission -> {
+                                                hasOverlayPermission = false
+                                                OverlayLauncherHelper.openOverlayPermissionSettings(context)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         onPinShortcut = { network ->
                             val result = PinnedShortcutHelper.requestCloneShortcut(context, network)
                             val message = when (result) {
@@ -312,30 +396,6 @@ fun DashboardScreen(
                 }
 
                 item {
-                    RemoteRulesSyncCard(
-                        rules = state.rules,
-                        rulesUrl = state.settings.remoteRulesUrl,
-                        isSyncing = state.isSyncingRules,
-                        feedback = state.rulesFeedback,
-                        onRefreshRules = onRefreshRules,
-                        onSaveRulesUrl = onSaveRulesUrl,
-                    )
-                }
-
-                item {
-                    QuickSettingsCard(
-                        hideCompletely = state.settings.hideCompletely,
-                        blockKnownSpam = state.settings.blockKnownSpamProfiles,
-                        blockAdsEnabled = state.settings.blockAdsEnabled,
-                        blacklistCount = state.settings.blacklistedProfiles.size,
-                        onToggleHideCompletely = onToggleHideCompletely,
-                        onToggleBlockSpam = onToggleBlockSpamProfiles,
-                        onToggleBlockAds = onToggleBlockAds,
-                        onManageBlacklist = onOpenBlacklist,
-                    )
-                }
-
-                item {
                     AppVersionUpdateCard(
                         updateState = state.updateState,
                         onCheckUpdates = onCheckUpdates,
@@ -344,10 +404,6 @@ fun DashboardScreen(
                             runCatching { context.startActivity(intent) }
                         },
                     )
-                }
-
-                item {
-                    EngineRulesCard()
                 }
 
                 item {
@@ -651,11 +707,6 @@ private fun ShieldHeroToggle(
 private fun StatsCard(
     blockedToday: Int,
     blockedTotal: Int,
-    blockedByLabel: Int,
-    blockedByBlacklist: Int,
-    blockedByHeuristic: Int,
-    blockedByOnnx: Int,
-    blockedByAd: Int,
     communitySyncCount: Int = 0,
     onResetClick: () -> Unit,
 ) {
@@ -720,58 +771,44 @@ private fun StatsCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RuleCounterChip(
-                        label = stringResource(R.string.rule_badge_labels),
-                        count = blockedByLabel,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RuleCounterChip(
-                        label = stringResource(R.string.rule_badge_blacklist),
-                        count = blockedByBlacklist,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RuleCounterChip(
-                        label = stringResource(R.string.rule_badge_heuristic),
-                        count = blockedByHeuristic,
-                        color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RuleCounterChip(
-                        label = "ONNX Local",
-                        count = blockedByOnnx,
-                        color = ShieldEmeraldBright,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RuleCounterChip(
-                        label = "Anúncios",
-                        count = blockedByAd,
-                        color = Color(0xFFFBBF24),
-                        modifier = Modifier.weight(1f),
-                    )
-                    RuleCounterChip(
-                        label = "Nuvem Comunitária",
-                        count = communitySyncCount,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Base comunitária sincronizada",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = communitySyncCount.toString(),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
                         color = Color(0xFF38BDF8),
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -815,56 +852,46 @@ private fun StatCounterBox(
 }
 
 @Composable
-private fun RuleCounterChip(
-    label: String,
-    count: Int,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = color,
-            )
-        }
-    }
-}
-
-@Composable
 private fun SocialNetworksSection(
+    launchMode: LaunchMode,
+    hasOverlayPermission: Boolean,
+    isOverlayRunning: Boolean,
+    onSelectLaunchMode: (LaunchMode) -> Unit,
+    onGrantOverlayPermission: () -> Unit,
+    onToggleStandaloneOverlay: (Boolean) -> Unit,
     onOpenNetwork: (SocialNetwork) -> Unit,
     onPinShortcut: (SocialNetwork) -> Unit,
 ) {
-    val ctx = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Clones Disponíveis",
+                text = "Redes Protegidas",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Toque para abrir no navegador padrão ou fixe atalho na tela inicial",
+                text = if (launchMode == LaunchMode.PWA) {
+                    "Abre no navegador interno com filtro automático"
+                } else {
+                    "Abre o app nativo com o escudo flutuante arrastável"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        LaunchModeSelector(
+            selectedMode = launchMode,
+            onSelectMode = onSelectLaunchMode,
+        )
+
+        AnimatedVisibility(visible = launchMode == LaunchMode.NATIVE || isOverlayRunning) {
+            OverlayStatusCard(
+                hasPermission = hasOverlayPermission,
+                isRunning = isOverlayRunning,
+                onGrantPermission = onGrantOverlayPermission,
+                onToggleOverlay = onToggleStandaloneOverlay,
             )
         }
 
@@ -876,6 +903,10 @@ private fun SocialNetworksSection(
             ) {
                 SocialNetworkCard(
                     network = networks[i],
+                    launchMode = launchMode,
+                    isInstalled = remember(networks[i], launchMode) {
+                        OverlayLauncherHelper.isNativeAppInstalled(context, networks[i])
+                    },
                     onClick = { onOpenNetwork(networks[i]) },
                     onPinShortcut = { onPinShortcut(networks[i]) },
                     modifier = Modifier.weight(1f),
@@ -883,6 +914,10 @@ private fun SocialNetworksSection(
                 if (i + 1 < networks.size) {
                     SocialNetworkCard(
                         network = networks[i + 1],
+                        launchMode = launchMode,
+                        isInstalled = remember(networks[i + 1], launchMode) {
+                            OverlayLauncherHelper.isNativeAppInstalled(context, networks[i + 1])
+                        },
                         onClick = { onOpenNetwork(networks[i + 1]) },
                         onPinShortcut = { onPinShortcut(networks[i + 1]) },
                         modifier = Modifier.weight(1f),
@@ -896,8 +931,214 @@ private fun SocialNetworksSection(
 }
 
 @Composable
+private fun LaunchModeSelector(
+    selectedMode: LaunchMode,
+    onSelectMode: (LaunchMode) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LaunchModePill(
+                label = stringResource(R.string.overlay_mode_pwa),
+                icon = Icons.Rounded.Language,
+                selected = selectedMode == LaunchMode.PWA,
+                onClick = { onSelectMode(LaunchMode.PWA) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("launch_mode_pwa"),
+            )
+            LaunchModePill(
+                label = stringResource(R.string.overlay_mode_native),
+                icon = Icons.Rounded.Layers,
+                selected = selectedMode == LaunchMode.NATIVE,
+                onClick = { onSelectMode(LaunchMode.NATIVE) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("launch_mode_native"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LaunchModePill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) ShieldEmeraldContainer else Color.Transparent,
+        animationSpec = tween(200),
+        label = "mode_pill_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) ShieldEmeraldBright.copy(alpha = 0.55f) else Color.Transparent,
+        animationSpec = tween(200),
+        label = "mode_pill_border",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (selected) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "mode_pill_tint",
+    )
+
+    Surface(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Tab, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayStatusCard(
+    hasPermission: Boolean,
+    isRunning: Boolean,
+    onGrantPermission: () -> Unit,
+    onToggleOverlay: (Boolean) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = if (hasPermission && isRunning) {
+            ShieldEmeraldContainer.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasPermission && isRunning) {
+                ShieldEmeraldBright.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        if (hasPermission && isRunning) ShieldEmeraldContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = if (hasPermission && isRunning) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(
+                        if (hasPermission) R.string.overlay_toggle_title else R.string.overlay_permission_title,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(
+                        when {
+                            !hasPermission -> R.string.overlay_permission_desc
+                            isRunning -> R.string.overlay_toggle_active
+                            else -> R.string.overlay_toggle_inactive
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!hasPermission) {
+                Button(
+                    onClick = onGrantPermission,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ShieldEmeraldBright,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("grant_overlay_permission_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.overlay_permission_grant),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            } else {
+                Switch(
+                    checked = isRunning,
+                    onCheckedChange = onToggleOverlay,
+                    modifier = Modifier.testTag("toggle_overlay_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = ShieldEmerald,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SocialNetworkCard(
     network: SocialNetwork,
+    launchMode: LaunchMode,
+    isInstalled: Boolean,
     onClick: () -> Unit,
     onPinShortcut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -981,13 +1222,18 @@ private fun SocialNetworkCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (network.isOfflineLab) {
-                        stringResource(R.string.quick_test_open)
-                    } else {
-                        network.domainLabel
+                    text = when {
+                        network.isOfflineLab -> stringResource(R.string.quick_test_open)
+                        launchMode == LaunchMode.NATIVE && isInstalled -> "App nativo + escudo"
+                        launchMode == LaunchMode.NATIVE -> "Abrir no PWA"
+                        else -> network.domainLabel
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (network.isOfflineLab) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        network.isOfflineLab -> ShieldEmeraldBright
+                        launchMode == LaunchMode.NATIVE && isInstalled -> ShieldEmeraldBright
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -996,183 +1242,6 @@ private fun SocialNetworkCard(
     }
 }
 
-@Composable
-private fun QuickSettingsCard(
-    hideCompletely: Boolean,
-    blockKnownSpam: Boolean,
-    blockAdsEnabled: Boolean,
-    blacklistCount: Int,
-    onToggleHideCompletely: (Boolean) -> Unit,
-    onToggleBlockSpam: (Boolean) -> Unit,
-    onToggleBlockAds: (Boolean) -> Unit,
-    onManageBlacklist: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(modifier = Modifier.padding(vertical = 8.dp)) {
-            Text(
-                text = stringResource(R.string.settings_section_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            )
-
-            SettingSwitchRow(
-                icon = Icons.Rounded.Block,
-                title = "Bloquear AdSense e promoções pagas",
-                subtitle = "Remove anúncios, parcerias pagas, #publi e links de afiliado",
-                checked = blockAdsEnabled,
-                onCheckedChange = onToggleBlockAds,
-                testTag = "switch_block_ads",
-            )
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-
-            SettingSwitchRow(
-                icon = Icons.Rounded.VisibilityOff,
-                title = stringResource(R.string.setting_hide_completely),
-                subtitle = stringResource(
-                    if (hideCompletely) {
-                        R.string.setting_hide_completely_desc
-                    } else {
-                        R.string.setting_show_placeholder_desc
-                    },
-                ),
-                checked = hideCompletely,
-                onCheckedChange = onToggleHideCompletely,
-                testTag = "switch_hide_completely",
-            )
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-
-            SettingSwitchRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = stringResource(R.string.setting_blacklist_toggle),
-                subtitle = stringResource(R.string.setting_blacklist_desc),
-                checked = blockKnownSpam,
-                onCheckedChange = onToggleBlockSpam,
-                testTag = "switch_block_spam_profiles",
-            )
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onManageBlacklist)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag("manage_blacklist_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Label,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.setting_manage_blacklist),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.blacklist_count_label, blacklistCount),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingSwitchRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (checked) ShieldEmeraldContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (checked) ShieldEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = ShieldEmerald,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-            ),
-        )
-    }
-}
 
 @Composable
 private fun AppUpdateBannerCard(
@@ -1336,86 +1405,3 @@ private fun AppVersionUpdateCard(
     }
 }
 
-@Composable
-private fun EngineRulesCard() {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = ShieldEmeraldBright,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = stringResource(R.string.rules_info_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-
-            RuleRow("01", stringResource(R.string.rule_1_title), stringResource(R.string.rule_1_desc))
-            RuleRow("02", stringResource(R.string.rule_2_title), stringResource(R.string.rule_2_desc))
-            RuleRow("03", stringResource(R.string.rule_3_title), stringResource(R.string.rule_3_desc))
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.pro_hook_title),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-                Text(
-                    text = stringResource(R.string.pro_hook_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RuleRow(index: String, title: String, description: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Text(
-                text = index,
-                style = MaterialTheme.typography.labelSmall,
-                color = ShieldEmeraldBright,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}

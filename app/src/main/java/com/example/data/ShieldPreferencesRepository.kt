@@ -6,6 +6,7 @@ import com.example.model.BlockRuleType
 import com.example.model.DEFAULT_BLACKLIST
 import com.example.model.DEFAULT_ONNX_MODEL_URL
 import com.example.model.DEFAULT_REMOTE_RULES_URL
+import com.example.model.LaunchMode
 import com.example.model.OLD_DEAD_ONNX_MODEL_URL
 import com.example.model.OLD_DEAD_RULES_URL
 import com.example.model.ShieldSettings
@@ -39,30 +40,33 @@ class ShieldPreferencesRepository(context: Context) {
             prefs.edit().putString(KEY_REMOTE_RULES_URL, storedRulesUrl).apply()
         }
 
-        var localAiEnabled = prefs.getBoolean(KEY_LOCAL_AI_ENABLED, true)
-        if (!prefs.getBoolean(KEY_EMBEDDED_V1_INITIALIZED, false)) {
-            localAiEnabled = true
+        val firstSimplifiedRun = !prefs.getBoolean(KEY_SIMPLIFIED_ALL_ON_V1, false)
+        if (firstSimplifiedRun) {
             prefs.edit()
+                .putBoolean(KEY_SIMPLIFIED_ALL_ON_V1, true)
                 .putBoolean(KEY_EMBEDDED_V1_INITIALIZED, true)
+                .putBoolean(KEY_HIDE_DEFAULT_V1_INIT, true)
+                .putBoolean(KEY_SHIELD_ACTIVE, true)
+                .putBoolean(KEY_HIDE_COMPLETELY, true)
+                .putBoolean(KEY_BLOCK_SPAM_PROFILES, true)
+                .putBoolean(KEY_BLOCK_ADS, true)
                 .putBoolean(KEY_LOCAL_AI_ENABLED, true)
                 .apply()
         }
 
-        var hideCompletely = prefs.getBoolean(KEY_HIDE_COMPLETELY, true)
-        if (!prefs.getBoolean(KEY_HIDE_DEFAULT_V1_INIT, false)) {
-            hideCompletely = true
-            prefs.edit()
-                .putBoolean(KEY_HIDE_DEFAULT_V1_INIT, true)
-                .putBoolean(KEY_HIDE_COMPLETELY, true)
-                .apply()
-        }
+        val isShieldActive = if (firstSimplifiedRun) true else prefs.getBoolean(KEY_SHIELD_ACTIVE, true)
+        val hideCompletely = if (firstSimplifiedRun) true else prefs.getBoolean(KEY_HIDE_COMPLETELY, true)
+        val blockKnownSpamProfiles = if (firstSimplifiedRun) true else prefs.getBoolean(KEY_BLOCK_SPAM_PROFILES, true)
+        val blockAdsEnabled = if (firstSimplifiedRun) true else prefs.getBoolean(KEY_BLOCK_ADS, true)
+        val localAiEnabled = if (firstSimplifiedRun) true else prefs.getBoolean(KEY_LOCAL_AI_ENABLED, true)
 
         return ShieldSettings(
-            isShieldActive = prefs.getBoolean(KEY_SHIELD_ACTIVE, true),
+            isShieldActive = isShieldActive,
             hideCompletely = hideCompletely,
-            blockKnownSpamProfiles = prefs.getBoolean(KEY_BLOCK_SPAM_PROFILES, true),
-            blockAdsEnabled = prefs.getBoolean(KEY_BLOCK_ADS, true),
+            blockKnownSpamProfiles = blockKnownSpamProfiles,
+            blockAdsEnabled = blockAdsEnabled,
             localAiEnabled = localAiEnabled,
+            preferredLaunchMode = LaunchMode.fromId(prefs.getString(KEY_PREFERRED_LAUNCH_MODE, LaunchMode.PWA.id)),
             onnxModelUrl = storedModelUrl,
             remoteRulesUrl = storedRulesUrl,
             blacklistedProfiles = sortedList,
@@ -112,6 +116,10 @@ class ShieldPreferencesRepository(context: Context) {
 
     fun setLocalAiEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_LOCAL_AI_ENABLED, enabled).apply()
+    }
+
+    fun setPreferredLaunchMode(mode: LaunchMode) {
+        prefs.edit().putString(KEY_PREFERRED_LAUNCH_MODE, mode.id).apply()
     }
 
     fun setOnnxModelUrl(url: String) {
@@ -186,9 +194,11 @@ class ShieldPreferencesRepository(context: Context) {
         private const val KEY_SHIELD_ACTIVE = "shield_active"
         private const val KEY_HIDE_COMPLETELY = "hide_completely"
         private const val KEY_HIDE_DEFAULT_V1_INIT = "hide_completely_v1_init"
+        private const val KEY_SIMPLIFIED_ALL_ON_V1 = "simplified_all_on_v1"
         private const val KEY_BLOCK_SPAM_PROFILES = "block_spam_profiles"
         private const val KEY_BLOCK_ADS = "block_ads_enabled"
         private const val KEY_LOCAL_AI_ENABLED = "local_ai_enabled"
+        private const val KEY_PREFERRED_LAUNCH_MODE = "preferred_launch_mode"
         private const val KEY_EMBEDDED_V1_INITIALIZED = "embedded_onnx_v1_init"
         private const val KEY_ONNX_MODEL_URL = "onnx_model_url"
         private const val KEY_REMOTE_RULES_URL = "remote_rules_url"

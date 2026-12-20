@@ -18,6 +18,7 @@ enum class SocialNetwork(
     val defaultStatusBarColor: Long = 0xFF0B0F14,
     val defaultLightStatusIcons: Boolean = false,
     val isOfflineLab: Boolean = false,
+    val nativePackages: List<String> = emptyList(),
 ) {
     INSTAGRAM(
         id = "instagram",
@@ -28,6 +29,7 @@ enum class SocialNetwork(
         shortCode = "IG",
         defaultStatusBarColor = 0xFF000000,
         defaultLightStatusIcons = false,
+        nativePackages = listOf("com.instagram.android"),
     ),
     YOUTUBE(
         id = "youtube",
@@ -38,6 +40,7 @@ enum class SocialNetwork(
         shortCode = "YT",
         defaultStatusBarColor = 0xFF0F0F0F,
         defaultLightStatusIcons = false,
+        nativePackages = listOf("com.google.android.youtube"),
     ),
     FACEBOOK(
         id = "facebook",
@@ -48,6 +51,7 @@ enum class SocialNetwork(
         shortCode = "FB",
         defaultStatusBarColor = 0xFF18191A,
         defaultLightStatusIcons = false,
+        nativePackages = listOf("com.facebook.katana", "com.facebook.lite"),
     ),
     X_TWITTER(
         id = "x",
@@ -58,6 +62,7 @@ enum class SocialNetwork(
         shortCode = "X",
         defaultStatusBarColor = 0xFF000000,
         defaultLightStatusIcons = false,
+        nativePackages = listOf("com.twitter.android"),
     ),
     TIKTOK(
         id = "tiktok",
@@ -68,6 +73,7 @@ enum class SocialNetwork(
         shortCode = "TT",
         defaultStatusBarColor = 0xFF000000,
         defaultLightStatusIcons = false,
+        nativePackages = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
     ),
     SIMULATOR(
         id = "simulator",
@@ -79,6 +85,7 @@ enum class SocialNetwork(
         defaultStatusBarColor = 0xFF0B0F14,
         defaultLightStatusIcons = false,
         isOfflineLab = true,
+        nativePackages = emptyList(),
     );
 
     val deepLinkUri: String
@@ -129,12 +136,23 @@ data class ShieldStats(
     val lastResetDate: String = "",
 )
 
+enum class LaunchMode(val id: String) {
+    PWA("pwa"),
+    NATIVE("native");
+
+    companion object {
+        fun fromId(raw: String?): LaunchMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: PWA
+    }
+}
+
 data class ShieldSettings(
     val isShieldActive: Boolean = true,
     val hideCompletely: Boolean = true,
     val blockKnownSpamProfiles: Boolean = true,
     val blockAdsEnabled: Boolean = true,
-    val localAiEnabled: Boolean = false,
+    val localAiEnabled: Boolean = true,
+    val preferredLaunchMode: LaunchMode = LaunchMode.PWA,
     val onnxModelUrl: String = DEFAULT_ONNX_MODEL_URL,
     val remoteRulesUrl: String = DEFAULT_REMOTE_RULES_URL,
     val blacklistedProfiles: List<String> = DEFAULT_BLACKLIST,

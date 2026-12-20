@@ -72,4 +72,21 @@
     <string name="shortcut_added_feedback">Atalho de %1$s solicitado! Confirme na tela inicial.</string>
     <string name="shortcut_unsupported_feedback">Launcher não suporta pinagem automática. Deep link: %1$s</string>
     <string name="shortcut_add_desc">Adicionar atalho de %1$s na tela inicial</string>
+    <string name="overlay_channel_name">Escudo Flutuante</string>
+    <string name="overlay_channel_desc">Mantém o ícone arrastável do AI Shield sobre os apps de redes sociais.</string>
+    <string name="overlay_notification_title">Escudo flutuante ativo</string>
+    <string name="overlay_notification_text">Arraste o ícone do escudo ou toque para abrir o menu rápido.</string>
+    <string name="overlay_notification_text_network">Sobreposto em %1$s • toque no escudo para menu rápido.</string>
+    <string name="overlay_action_close">Fechar</string>
+    <string name="overlay_permission_title">Sobreposição necessária</string>
+    <string name="overlay_permission_desc">Permita exibir sobre outros apps para usar o escudo arrastável sobre o app nativo.</string>
+    <string name="overlay_permission_grant">Permitir</string>
+    <string name="overlay_mode_pwa">PWA Protegido</string>
+    <string name="overlay_mode_native">App Nativo</string>
+    <string name="overlay_toggle_title">Escudo Flutuante</string>
+    <string name="overlay_toggle_active">Ativo sobre a tela • arraste para mover</string>
+    <string name="overlay_toggle_inactive">Toque para ativar o ícone flutuante</string>
+    <string name="overlay_app_not_installed">%1$s não está instalado. Abrindo no modo PWA protegido.</string>
+    <string name="overlay_launched_feedback">Escudo flutuante ativado sobre %1$s.</string>
+    <string name="overlay_report_success">Conteúdo registrado e enviado à base comunitária.</string>
 </resources>

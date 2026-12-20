@@ -8,6 +8,7 @@ import com.example.model.AppDestination
 import com.example.model.BlockRuleType
 import com.example.model.BlockedEvent
 import com.example.model.DEFAULT_BLACKLIST
+import com.example.model.LaunchMode
 import com.example.model.ModelDownloadState
 import com.example.model.RemoteRules
 import com.example.model.ShieldSettings
@@ -151,6 +152,25 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
         val next = !_uiState.value.settings.isShieldActive
         repository.setShieldActive(next)
         _uiState.update { it.copy(settings = it.settings.copy(isShieldActive = next)) }
+    }
+
+    fun setLaunchMode(mode: LaunchMode) {
+        repository.setPreferredLaunchMode(mode)
+        _uiState.update { it.copy(settings = it.settings.copy(preferredLaunchMode = mode)) }
+    }
+
+    fun refreshFromPreferences() {
+        val loadedSettings = repository.loadSettings()
+        val loadedStats = repository.loadStats()
+        _uiState.update { current ->
+            current.copy(
+                settings = current.settings.copy(
+                    isShieldActive = loadedSettings.isShieldActive,
+                    preferredLaunchMode = loadedSettings.preferredLaunchMode,
+                ),
+                stats = loadedStats,
+            )
+        }
     }
 
     fun setHideCompletely(hide: Boolean) {

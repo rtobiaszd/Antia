@@ -58,20 +58,9 @@ class MainActivity : ComponentActivity() {
                             DashboardScreen(
                                 state = uiState,
                                 onToggleShield = viewModel::toggleShieldActive,
-                                onToggleHideCompletely = viewModel::setHideCompletely,
-                                onToggleBlockSpamProfiles = viewModel::setBlockKnownSpamProfiles,
-                                onToggleBlockAds = viewModel::setBlockAdsEnabled,
-                                onToggleLocalAi = viewModel::setLocalAiEnabled,
-                                onStartModelDownload = viewModel::startModelDownload,
-                                onCancelModelDownload = viewModel::cancelModelDownload,
-                                onDeleteModel = viewModel::deleteOnnxModel,
-                                onSaveModelUrl = viewModel::updateOnnxModelUrl,
-                                onResetFeedbackLearning = viewModel::resetFeedbackLearning,
-                                onRefreshRules = { viewModel.refreshRemoteRules(silent = false) },
-                                onSaveRulesUrl = viewModel::updateRemoteRulesUrl,
+                                onSelectLaunchMode = viewModel::setLaunchMode,
                                 onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                                 onOpenNetwork = viewModel::openNetwork,
-                                onOpenBlacklist = viewModel::openBlacklist,
                                 onResetStats = viewModel::resetAllStats,
                             )
                         }
@@ -138,6 +127,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshFromPreferences()
     }
 
     override fun onNewIntent(intent: Intent) {
