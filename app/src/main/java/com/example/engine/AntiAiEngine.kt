@@ -1477,7 +1477,7 @@ object AntiAiEngine {
                 });
               };
 
-              function ensureIntersectionObserver() {
+               function ensureIntersectionObserver() {
                 if (state.intersectionObserver || typeof IntersectionObserver !== 'function') return;
                 state.intersectionObserver = new IntersectionObserver(function(entries) {
                   for (var i = 0; i < entries.length; i++) {
@@ -1485,6 +1485,16 @@ object AntiAiEngine {
                     var el = entry.target;
                     var postId = el.getAttribute('data-ai-shield-id');
                     if (!postId) continue;
+
+                    // Pré-avaliação e pré-bloqueio de itens antes de aparecerem completamente na tela
+                    if (entry.isIntersecting && state.config.enabled) {
+                      var verdict = evaluatePost(el);
+                      if (verdict) {
+                        verdict.autoSkip = isShortSnapSlide(el);
+                        applyBlock(el, verdict);
+                        continue;
+                      }
+                    }
 
                     if (entry.isIntersecting && state.config.enabled && state.config.localAiEnabled) {
                       if (state.dwellTimers[postId] || el.dataset.antiAiBlocked === 'true') continue;
@@ -1511,13 +1521,13 @@ object AntiAiEngine {
                             });
                           }
                         };
-                      })(el, postId), 350);
+                      })(el, postId), 250);
                     } else if (state.dwellTimers[postId]) {
                       clearTimeout(state.dwellTimers[postId]);
                       delete state.dwellTimers[postId];
                     }
                   }
-                }, { threshold: [0.35, 0.55] });
+                }, { rootMargin: '280px 0px 280px 0px', threshold: [0.0, 0.15, 0.5] });
               }
 
               function registerForVisualCheck(el) {
