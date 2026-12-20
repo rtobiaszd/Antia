@@ -2,11 +2,12 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import com.example.data.local.BlockedEntry
+import com.example.data.local.ShieldLocalDatabase
 import com.google.firebase.Firebase
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,9 @@ data class CommunityAiReport(
 
 class CommunityAiRepository(private val context: Context) {
 
+    private val localDb = ShieldLocalDatabase.getInstance(context)
+    val localDao = localDb.blockedEntryDao()
+
     private fun getDb(): FirebaseFirestore {
         val dbId = runCatching { context.getString(com.example.R.string.firestore_database_id) }.getOrNull()
         return if (!dbId.isNullOrBlank() && dbId != "(default)") {
@@ -39,45 +43,123 @@ class CommunityAiRepository(private val context: Context) {
         }
     }
 
-    suspend fun reportAiContent(
+    suspend fun getLocalProfiles(): List<String> = localDao.getAllProfiles()
+
+    suspend fun getLocalTopics(): List<String> = localDao.getAllTopics()
+
+    fun observeLocalEntriesFlow(): Flow<List<BlockedEntry>> = localDao.getAllEntriesFlow()
+
+    fun getLocalEntriesCountFlow(): Flow<Int> = localDao.getCountFlow()
+
+    suspend fun recordLocalBlockAndSync(
         author: String,
         topics: List<String>,
-        imageUrl: String,
-        networkName: String,
+        imageUrl: String = "",
+        networkName: String = "",
     ) {
         val cleanAuthor = author.trim().removePrefix("@").lowercase()
         val cleanTopics = topics.map { it.trim().lowercase() }.filter { it.isNotBlank() }
-        if (cleanAuthor.isBlank() && cleanTopics.isEmpty()) return
 
-        val data = hashMapOf(
-            "userId" to "community_user",
-            "author" to cleanAuthor,
-            "topics" to cleanTopics,
-            "imageUrl" to imageUrl,
-            "networkName" to networkName,
-            "timestamp" to FieldValue.serverTimestamp(),
-            "timestampMs" to System.currentTimeMillis(),
-        )
+        // 1. Salva imediatamente no banco de dados local cópia do cliente (busca instantânea a 0ms)
+        if (cleanAuthor.isNotBlank()) {
+            localDao.upsertEntry(
+                BlockedEntry(
+                    id = "profile:$cleanAuthor",
+                    type = "PROFILE",
+                    value = cleanAuthor,
+                    source = "LOCAL",
+                ),
+            )
+        }
+        for (topic in cleanTopics) {
+            localDao.upsertEntry(
+                BlockedEntry(
+                    id = "topic:$topic",
+                    type = "TOPIC",
+                    value = topic,
+                    source = "LOCAL",
+                ),
+            )
+        }
 
-        try {
-            getDb().collection("community_reports").add(data).await()
-            Log.d("CommunityAiRepository", "Report registered in primary Firestore db")
-        } catch (e: Exception) {
-            Log.w("CommunityAiRepository", "Primary db failed, attempting fallback: ${e.message}")
+        // 2. Sincroniza em segundo plano com a nuvem Firestore
+        if (cleanAuthor.isNotBlank() || cleanTopics.isNotEmpty()) {
+            val data = hashMapOf(
+                "userId" to "community_user",
+                "author" to cleanAuthor,
+                "topics" to cleanTopics,
+                "imageUrl" to imageUrl,
+                "networkName" to networkName,
+                "timestamp" to FieldValue.serverTimestamp(),
+                "timestampMs" to System.currentTimeMillis(),
+            )
             try {
-                Firebase.firestore.collection("community_reports").add(data).await()
-                Log.d("CommunityAiRepository", "Report registered in fallback Firestore db")
-            } catch (e2: Exception) {
-                Log.e("CommunityAiRepository", "Failed to write community report", e2)
+                getDb().collection("community_reports").add(data).await()
+                Log.d("CommunityAiRepository", "User block synced to primary Firestore")
+            } catch (e: Exception) {
+                Log.w("CommunityAiRepository", "Primary sync failed, trying fallback: ${e.message}")
+                try {
+                    Firebase.firestore.collection("community_reports").add(data).await()
+                    Log.d("CommunityAiRepository", "User block synced to fallback Firestore")
+                } catch (e2: Exception) {
+                    Log.e("CommunityAiRepository", "Could not sync block to Firestore", e2)
+                }
             }
         }
+    }
+
+    suspend fun syncIncrementalFromCloud(reports: List<CommunityAiReport>): Int {
+        if (reports.isEmpty()) return 0
+        val existingIds = localDao.getAllIds().toSet()
+        val missingEntries = mutableListOf<BlockedEntry>()
+
+        for (report in reports) {
+            val author = report.author.trim().removePrefix("@").lowercase()
+            if (author.isNotBlank()) {
+                val profileId = "profile:$author"
+                if (!existingIds.contains(profileId)) {
+                    missingEntries.add(
+                        BlockedEntry(
+                            id = profileId,
+                            type = "PROFILE",
+                            value = author,
+                            source = "COMMUNITY",
+                            timestampMs = report.timestampMs,
+                        ),
+                    )
+                }
+            }
+            for (topic in report.topics) {
+                val cleanTopic = topic.trim().lowercase()
+                if (cleanTopic.isNotBlank()) {
+                    val topicId = "topic:$cleanTopic"
+                    if (!existingIds.contains(topicId)) {
+                        missingEntries.add(
+                            BlockedEntry(
+                                id = topicId,
+                                type = "TOPIC",
+                                value = cleanTopic,
+                                source = "COMMUNITY",
+                                timestampMs = report.timestampMs,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (missingEntries.isNotEmpty()) {
+            localDao.insertAllIfMissing(missingEntries)
+            Log.d("CommunityAiRepository", "Incremental sync inserted ${missingEntries.size} new blocked items locally")
+        }
+        return missingEntries.size
     }
 
     fun observeCommunityReports(): Flow<List<CommunityAiReport>> = callbackFlow {
         var activeDb = getDb()
         var registration = try {
             activeDb.collection("community_reports")
-                .limit(200)
+                .limit(250)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         Log.w("CommunityAiRepository", "Primary db listener error: ${error.message}")
@@ -85,7 +167,7 @@ class CommunityAiRepository(private val context: Context) {
                             try {
                                 activeDb = Firebase.firestore
                                 activeDb.collection("community_reports")
-                                    .limit(200)
+                                    .limit(250)
                                     .addSnapshotListener { fbSnap, fbErr ->
                                         if (fbErr == null && fbSnap != null) {
                                             trySend(parseReports(fbSnap.documents))
@@ -100,7 +182,7 @@ class CommunityAiRepository(private val context: Context) {
                     }
                 }
         } catch (e: Exception) {
-            Log.e("CommunityAiRepository", "Error setting up listener", e)
+            Log.e("CommunityAiRepository", "Error setting up cloud listener", e)
             null
         }
 

@@ -70,28 +70,49 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
             refreshRemoteRules(silent = true)
         }
         viewModelScope.launch {
-            communityAiRepository.observeCommunityReports().collect { reports ->
-                if (reports.isNotEmpty()) {
-                    val cloudAuthors = reports.map { it.author.trim().removePrefix("@").lowercase() }
-                        .filter { it.isNotBlank() }
-                    val cloudTopics = reports.flatMap { it.topics }
-                        .map { it.trim().lowercase() }
-                        .filter { it.isNotBlank() }
+            // 1. Carrega imediatamente do banco local solitário do cliente (0ms, offline e instantâneo)
+            val localProfiles = communityAiRepository.getLocalProfiles()
+            val localTopics = communityAiRepository.getLocalTopics()
+            if (localProfiles.isNotEmpty() || localTopics.isNotEmpty()) {
+                val curBl = _uiState.value.settings.blacklistedProfiles
+                val curTp = _uiState.value.settings.dislikedTopics
+                _uiState.update { current ->
+                    current.copy(
+                        settings = current.settings.copy(
+                            blacklistedProfiles = (curBl + localProfiles).distinct().sorted(),
+                            dislikedTopics = (curTp + localTopics).distinct().sorted(),
+                        ),
+                        communitySyncCount = localProfiles.size + localTopics.size,
+                    )
+                }
+            }
 
-                    val curBlacklist = _uiState.value.settings.blacklistedProfiles
-                    val newBlacklist = (curBlacklist + cloudAuthors).distinct().sorted()
+            // 2. Observa o banco local cópia do cliente de forma reativa
+            launch {
+                communityAiRepository.observeLocalEntriesFlow().collect { entries ->
+                    if (entries.isNotEmpty()) {
+                        val profiles = entries.filter { it.type == "PROFILE" }.map { it.value }
+                        val topics = entries.filter { it.type == "TOPIC" }.map { it.value }
+                        val curBl = _uiState.value.settings.blacklistedProfiles
+                        val curTp = _uiState.value.settings.dislikedTopics
+                        _uiState.update { current ->
+                            current.copy(
+                                settings = current.settings.copy(
+                                    blacklistedProfiles = (curBl + profiles).distinct().sorted(),
+                                    dislikedTopics = (curTp + topics).distinct().sorted(),
+                                ),
+                                communitySyncCount = entries.size,
+                            )
+                        }
+                    }
+                }
+            }
 
-                    val curTopics = _uiState.value.settings.dislikedTopics
-                    val newTopics = (curTopics + cloudTopics).distinct().sorted()
-
-                    _uiState.update { current ->
-                        current.copy(
-                            settings = current.settings.copy(
-                                blacklistedProfiles = newBlacklist,
-                                dislikedTopics = newTopics,
-                            ),
-                            communitySyncCount = reports.size,
-                        )
+            // 3. Sincroniza incrementalmente da nuvem Firestore (apenas o que ainda não tem localmente)
+            launch {
+                communityAiRepository.observeCommunityReports().collect { reports ->
+                    if (reports.isNotEmpty()) {
+                        communityAiRepository.syncIncrementalFromCloud(reports)
                     }
                 }
             }
@@ -299,7 +320,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 viewModelScope.launch {
                     try {
-                        communityAiRepository.reportAiContent(
+                        communityAiRepository.recordLocalBlockAndSync(
                             author = author.orEmpty(),
                             topics = emptyList(),
                             imageUrl = imageUrl ?: dataUrl.orEmpty(),
@@ -466,7 +487,7 @@ class ShieldViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             try {
-                communityAiRepository.reportAiContent(
+                communityAiRepository.recordLocalBlockAndSync(
                     author = cleanAuthor ?: author.orEmpty(),
                     topics = addedLabels.ifEmpty { topics },
                     imageUrl = "",
